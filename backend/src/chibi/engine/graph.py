@@ -1,0 +1,189 @@
+"""LangGraph StateGraph implementing the 3-State Focus Machine."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+from langgraph.graph import END, START, StateGraph
+
+from chibi.clients.geckoterminal import GeckoTerminalClient
+from chibi.clients.gemini_decisions import GeminiDecisionClient
+from chibi.clients.jupiter import JupiterClient
+from chibi.config import AgentConfig
+from chibi.domain.models import AgentGraphState, FocusState, PendingOrder
+from chibi.engine.alpha import run_alpha_node
+from chibi.engine.executor import execute_pending_order
+from chibi.engine.monitor import run_position_monitor_node
+from chibi.engine.scanner import run_scanner_node
+from chibi.storage.database import AgentDatabase
+from chibi.storage.ledger import StateLedger
+from chibi.strategies.safety_gate import SafetyGate
+
+
+def build_agent_graph(
+    *,
+    config: AgentConfig,
+    db: AgentDatabase,
+    ledger: StateLedger,
+    decision_client: GeminiDecisionClient,
+    http_client: httpx.AsyncClient,
+    jupiter: JupiterClient,
+    gecko: GeckoTerminalClient,
+    safety_gate: SafetyGate,
+) -> Any:
+    """Compile the 5-node LangGraph StateGraph (scanner, safety_gate, alpha, position_monitor, executor)."""
+
+    async def scanner_node(state: AgentGraphState) -> dict[str, Any]:
+        return await run_scanner_node(
+            dict(state),
+            config=config,
+            db=db,
+            http_client=http_client,
+            jupiter=jupiter,
+            gecko=gecko,
+        )
+
+    async def safety_gate_node(state: AgentGraphState) -> dict[str, Any]:
+        raw = list(state.get("raw_candidates") or [])
+        if not raw:
+            return {"safe_candidates": []}
+
+        wl_by_mint = {w["mint"]: w for w in db.get_watchlist()}
+        safe: list[dict[str, Any]] = []
+        for cand in raw:
+            mint = cand.get("mint")
+            if not mint:
+                continue
+            wl = wl_by_mint.get(mint)
+            rep = await safety_gate.check_token_safety(
+                http_client,
+                mint,
+                jup_is_sus=cand.get("jup_is_sus"),
+                persisted_passed=bool(wl and wl.get("safety_passed")),
+                persisted_checked_at=wl.get("safety_checked_at") if wl else None,
+            )
+            if rep.passed:
+                if wl is not None:
+                    db.upsert_watchlist_entry(
+                        {
+                            **wl,
+                            "safety_passed": True,
+                            "safety_checked_at": rep.checked_at,
+                        }
+                    )
+                safe.append(cand)
+            elif not rep.transient_error:
+                db.remove_from_watchlist(mint)
+                db.set_cooldown(
+                    mint,
+                    minutes=config.SAFETY_REJECT_COOLDOWN_MINUTES,
+                    reason=f"SAFETY:{','.join(rep.reasons[:2])}",
+                )
+                db.log_action(
+                    mode=config.EXECUTION_MODE,
+                    action="EVICT",
+                    symbol=cand.get("symbol", ""),
+                    asset_id=mint,
+                    reason=f"SAFETY_REJECT:{','.join(rep.reasons[:2])}",
+                )
+        return {"safe_candidates": safe}
+
+    async def alpha_node(state: AgentGraphState) -> dict[str, Any]:
+        return await run_alpha_node(
+            dict(state),
+            config=config,
+            db=db,
+            http_client=http_client,
+            decision_client=decision_client,
+            jupiter=jupiter,
+            gecko=gecko,
+        )
+
+    async def position_monitor_node(state: AgentGraphState) -> dict[str, Any]:
+        return await run_position_monitor_node(
+            dict(state),
+            config=config,
+            db=db,
+            ledger=ledger,
+            http_client=http_client,
+            jupiter=jupiter,
+            decision_client=decision_client,
+        )
+
+    async def executor_node(state: AgentGraphState) -> dict[str, Any]:
+        raw_order = state.get("pending_order")
+        if not raw_order:
+            return {"pending_order": None}
+        order = PendingOrder.model_validate(raw_order)
+        res = await execute_pending_order(
+            order,
+            config=config,
+            db=db,
+            ledger=ledger,
+            http_client=http_client,
+            jupiter=jupiter,
+            safety_gate=safety_gate,
+        )
+        st = res.get("state") or db.get_state()
+        return {
+            "pending_order": None,
+            "focus_state": st["focus_state"],
+            "sol_balance": st["sol_balance"],
+            "daily_pnl_sol": st["daily_pnl_sol"],
+            "chart_positions": st["chart_positions"],
+            "whale_positions": st["whale_positions"],
+            "active_position": st["active_position"],
+        }
+
+    def route_entry(state: AgentGraphState) -> str:
+        focus = state.get("focus_state", FocusState.SCANNING.value)
+        chart_pos = state.get("chart_positions") or []
+        if focus == FocusState.SCANNING.value and not chart_pos:
+            return "scanner"
+        return "position_monitor"
+
+    def route_after_scanner(state: AgentGraphState) -> str:
+        return "safety_gate" if state.get("raw_candidates") else END
+
+    def route_after_safety(state: AgentGraphState) -> str:
+        if state.get("pending_order"):
+            return "executor"
+        if state.get("safe_candidates"):
+            return "alpha"
+        return END
+
+    def route_if_order(state: AgentGraphState) -> str:
+        if state.get("_hard_stop_already_executed"):
+            return END
+        return "executor" if state.get("pending_order") else END
+
+    def route_after_monitor(state: AgentGraphState) -> str:
+        if state.get("pending_order") and not state.get("_hard_stop_already_executed"):
+            return "executor"
+        chart_pos = state.get("chart_positions") or []
+        whale_pos = state.get("whale_positions") or []
+        chart_open = sum(1 for p in chart_pos if int(p.get("token_amount") or 0) > 0)
+        whale_open = sum(1 for p in whale_pos if int(p.get("token_amount") or 0) > 0)
+        if chart_open < config.MAX_CHART_POSITIONS and (chart_open + whale_open) < config.MAX_OPEN_POSITIONS:
+            return "scanner"
+        return END
+
+    graph = StateGraph(AgentGraphState)
+    graph.add_node("scanner", scanner_node)
+    graph.add_node("safety_gate", safety_gate_node)
+    graph.add_node("alpha", alpha_node)
+    graph.add_node("position_monitor", position_monitor_node)
+    graph.add_node("executor", executor_node)
+
+    graph.add_conditional_edges(START, route_entry, {"scanner": "scanner", "position_monitor": "position_monitor"})
+    graph.add_conditional_edges("scanner", route_after_scanner, {"safety_gate": "safety_gate", END: END})
+    graph.add_conditional_edges("safety_gate", route_after_safety, {"executor": "executor", "alpha": "alpha", END: END})
+    graph.add_conditional_edges("alpha", route_if_order, {"executor": "executor", END: END})
+    graph.add_conditional_edges(
+        "position_monitor",
+        route_after_monitor,
+        {"executor": "executor", "scanner": "scanner", END: END},
+    )
+    graph.add_edge("executor", END)
+    return graph.compile()

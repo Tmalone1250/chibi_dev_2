@@ -1,0 +1,9 @@
+# Cloudflare Tunnel configuration for Raspberry Pi (or local laptop)
+# Place at ~/.cloudflared/config.yml or /etc/cloudflared/config.yml
+tunnel: YOUR_TUNNEL_UUID
+credentials-file: /etc/cloudflared/YOUR_TUNNEL_UUID.json
+
+ingress:
+  - hostname: chibi-api.yourdomain.com
+    service: http://127.0.0.1:8002
+  - service: http_status:404

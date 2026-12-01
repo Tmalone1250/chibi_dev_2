@@ -1,0 +1,275 @@
+"""GET /api/telemetry route with non-blocking cached Helius roster."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter
+
+from chibi.clients.geckoterminal import GeckoTerminalClient
+from chibi.clients.helius import HeliusClient
+from chibi.config import AgentConfig
+from chibi.storage.database import AgentDatabase, utc_now
+
+
+def _build_slot_pnl(p: dict[str, Any], slot_name: str, default_strategy: str) -> dict[str, Any]:
+    e_sol = float(p.get("entry_sol") or 0.0)
+    partial_taken = bool(p.get("partial_tp_taken", False))
+    init_sol = float(p.get("initial_entry_sol") or e_sol)
+    rem_basis = float(p.get("remaining_cost_basis_sol") or e_sol)
+    basis = rem_basis if (partial_taken and rem_basis > 0) else e_sol
+    c_sol = float(p.get("current_sol_value") or 0.0)
+    pk_sol = float(p.get("peak_sol_value") or 0.0)
+    p_sol = (c_sol - basis) if basis > 0 else 0.0
+    p_pct = ((p_sol / basis) * 100.0) if basis > 0 else 0.0
+    return {
+        "slot": slot_name,
+        "mint": p.get("mint"),
+        "symbol": p.get("symbol"),
+        "strategy": str(
+            p.get("strategy")
+            or ("WHALE_SCALP" if slot_name == "whale_slot" else default_strategy)
+        ),
+        "triggering_wallets": list(p.get("triggering_wallets") or []),
+        "entry_sol": round(e_sol, 6),
+        "initial_entry_sol": round(init_sol, 6),
+        "remaining_cost_basis_sol": round(rem_basis, 6),
+        "partial_tp_taken": partial_taken,
+        "realized_partial_pnl_sol": round(float(p.get("realized_partial_pnl_sol") or 0.0), 6),
+        "current_sol_value": round(c_sol, 6),
+        "peak_sol_value": round(pk_sol, 6),
+        "pnl_sol": round(p_sol, 6),
+        "pnl_pct": round(p_pct, 2),
+        "breakeven_armed": bool(p.get("breakeven_armed", False)),
+        "trail_armed": bool(p.get("trail_armed", False)),
+        "retrace_low_sol": p.get("retrace_low_sol"),
+        "run_peak_sol": p.get("run_peak_sol"),
+        "watch_started_at": p.get("watch_started_at"),
+        "last_5m_buy_ratio": p.get("last_5m_buy_ratio"),
+        "last_5m_sell_ratio": p.get("last_5m_sell_ratio"),
+        "last_liquidity_usd": p.get("last_liquidity_usd"),
+    }
+
+
+def build_telemetry_router(
+    cfg: AgentConfig,
+    db: AgentDatabase,
+    helius: HeliusClient,
+    gecko: GeckoTerminalClient,
+) -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/api/telemetry")
+    def get_telemetry() -> dict[str, Any]:
+        now_dt = utc_now()
+        st = db.get_state(now=now_dt)
+        default_strat = str(st.get("strategy") or "SCALPER")
+
+        raw_chart = [p for p in (st.get("chart_positions") or []) if isinstance(p, dict)]
+        raw_whale = [p for p in (st.get("whale_positions") or []) if isinstance(p, dict)]
+
+        chart_positions = [_build_slot_pnl(p, "chart_slot", default_strat) for p in raw_chart]
+        whale_positions = [_build_slot_pnl(p, "whale_slot", "WHALE_SCALP") for p in raw_whale]
+        active_positions = chart_positions + whale_positions
+
+        primary_pos = raw_chart[0] if raw_chart else (raw_whale[0] if raw_whale else None)
+        live_pnl = chart_positions[0] if chart_positions else (whale_positions[0] if whale_positions else None)
+
+        daily_start = float(st.get("daily_start_sol") or cfg.PAPER_STARTING_SOL)
+        daily_pnl = float(st.get("daily_pnl_sol") or 0.0)
+        daily_loss_hit = daily_start > 0 and (-daily_pnl / daily_start) >= cfg.DAILY_MAX_LOSS_PCT
+
+        active_social = db.get_active_social_signals(ttl_minutes=cfg.X_SIGNAL_TTL_MINUTES, now=now_dt)
+        active_whales = db.get_active_whale_signals(ttl_minutes=cfg.WHALE_SIGNAL_TTL_MINUTES, min_buys=1, now=now_dt)
+
+        active_watchlist_payload: list[dict[str, Any]] = []
+        for entry in db.get_watchlist():
+            try:
+                added_dt = datetime.fromisoformat(entry["added_at"])
+                if added_dt.tzinfo is None:
+                    added_dt = added_dt.replace(tzinfo=timezone.utc)
+                in_slot_sec = max(0.0, (now_dt - added_dt).total_seconds())
+            except Exception:
+                in_slot_sec = 0.0
+            cand = entry.get("candidate") or {}
+            scores = entry.get("latest_scores") or {}
+            scalper_ok = bool(entry.get("scalper_eligible", False))
+            if scores.get("approved"):
+                slot_status = "APPROVED"
+            elif scores.get("action") == "BUY" and not scalper_ok:
+                slot_status = "BLOCKED"
+            elif not scalper_ok and (in_slot_sec / 60.0) < cfg.MIN_WATCHLIST_SOAK_MINUTES:
+                slot_status = "SOAKING"
+            elif not scalper_ok:
+                slot_status = "BLOCKED"
+            else:
+                slot_status = "READY"
+            sig = active_social.get(entry["mint"])
+            wh = active_whales.get(entry["mint"])
+            active_watchlist_payload.append(
+                {
+                    "mint": entry["mint"],
+                    "symbol": entry["symbol"],
+                    "pair_address": entry.get("pair_address") or "",
+                    "added_at": entry["added_at"],
+                    "safety_passed": bool(entry.get("safety_passed", False)),
+                    "market_cap_usd": float(cand.get("market_cap_usd") or 0.0),
+                    "liquidity_usd": float(cand.get("liquidity_usd") or 0.0),
+                    "peak_mc": float(entry.get("peak_mc") or 0.0),
+                    "low_mc": float(entry.get("low_mc") or 0.0),
+                    "leg2_score": float(entry.get("leg2_score") or 0.0),
+                    "leg2_breakdown": entry.get("leg2_breakdown"),
+                    "vamp_strikes": int(entry.get("vamp_strikes") or 0),
+                    "rsi_5m": entry.get("rsi_5m"),
+                    "setup_type": entry.get("setup_type") or "NONE",
+                    "scalper_eligible": scalper_ok,
+                    "dist_from_1h_high_pct": entry.get("dist_from_1h_high_pct"),
+                    "discovery_source": entry.get("discovery_source") or "DEXSCREENER",
+                    "jup_organic_score": entry.get("jup_organic_score"),
+                    "x_mentions": int(sig["mention_count"]) if sig else 0,
+                    "whale_buys": int(wh["buy_count"]) if wh else 0,
+                    "status": slot_status,
+                    "time_in_slot_seconds": round(in_slot_sec, 1),
+                    "time_in_slot_minutes": round(in_slot_sec / 60.0, 2),
+                    "last_evaluated_at": entry["last_evaluated_at"],
+                    "scores": entry["latest_scores"],
+                    "breakout_telemetry": scores.get("breakout_telemetry"),
+                }
+            )
+
+        # Non-blocking cached Helius roster (never stalls telemetry polls!)
+        tracked_wallets = helius.get_cached_roster_fast()
+        events_today, sol_vol_today = db.get_whale_today_stats(now=now_dt)
+        recent_whale_events = [
+            {**ev, "wallet_label": cfg.resolve_wallet_label(ev["wallet"])}
+            for ev in db.get_recent_whale_events(limit=25)
+        ]
+        whale_roster = [
+            {**row, "wallet_label": cfg.resolve_wallet_label(row["wallet"])}
+            for row in db.get_whale_roster_stats(tracked_wallets, window_hours=24, now=now_dt)
+        ]
+        whale_decisions = db.get_whale_decisions()
+
+        open_whale_mints = {p["mint"] for p in whale_positions if p.get("mint")}
+        wl_bt = {w["mint"]: w["breakout_telemetry"] for w in active_watchlist_payload if w.get("breakout_telemetry")}
+        enriched_signals: list[dict[str, Any]] = []
+        for sig in active_whales.values():
+            dec_info = whale_decisions.get(sig["mint"])
+            if sig["mint"] in open_whale_mints:
+                a_status, a_reason = "ENTERED", "OPEN"
+            elif dec_info:
+                a_status, a_reason = dec_info["status"], dec_info["reason"]
+            else:
+                a_status, a_reason = None, None
+            cached_bt = gecko.get_cached_breakout_telemetry(sig["mint"], now_ts=now_dt.timestamp())
+            resolved_bt = (
+                (dec_info.get("breakout_telemetry") if dec_info else None)
+                or wl_bt.get(sig["mint"])
+                or (cached_bt.telemetry if cached_bt else None)
+            )
+            enriched_signals.append(
+                {
+                    **sig,
+                    "agent_status": a_status,
+                    "agent_reason": a_reason,
+                    "breakout_telemetry": resolved_bt,
+                    "telemetry_age_seconds": cached_bt.data_age_seconds if cached_bt else None,
+                    "telemetry_source": cached_bt.ohlcv_source if cached_bt else None,
+                    "telemetry_is_historical": bool(cached_bt and cached_bt.data_age_seconds > cfg.OHLCV_CACHE_SECONDS),
+                }
+            )
+
+        recent_trades = db.get_recent_closed_trades(limit=100)
+        closed_summary = db.get_closed_trades_summary()
+
+        # Whale trades list (open whale positions prepended to closed whale trades)
+        closed_whale = [t for t in recent_trades if str(t.get("strategy") or "").upper() == "WHALE_SCALP"]
+        open_whale_rows = [
+            {
+                "mint": p["mint"],
+                "symbol": p["symbol"],
+                "strategy": "WHALE_SCALP",
+                "triggering_wallets": [cfg.resolve_wallet_label(w) for w in (p.get("triggering_wallets") or [])],
+                "entry_sol": p["entry_sol"],
+                "exit_sol": p["current_sol_value"],
+                "pnl_sol": p["pnl_sol"],
+                "pnl_pct": p["pnl_pct"],
+                "partial_tp_taken": p["partial_tp_taken"],
+                "hold_seconds": 0.0,
+                "reason": "OPEN",
+                "timestamp": st["updated_at"],
+                "is_open": True,
+            }
+            for p in whale_positions
+        ]
+        closed_whale_rows = [
+            {
+                **t,
+                "triggering_wallets": [cfg.resolve_wallet_label(w) for w in (t.get("triggering_wallets") or [])],
+                "is_open": False,
+            }
+            for t in closed_whale[:25]
+        ]
+        known_whale = [t for t in closed_whale if t.get("net_pnl_known") and t.get("pnl_sol") is not None]
+        w_wins = sum(1 for t in known_whale if float(t["pnl_sol"]) > 0)
+        w_losses = len(known_whale) - w_wins
+        whale_stats = {
+            "total_trades": len(closed_whale),
+            "wins": w_wins,
+            "losses": w_losses,
+            "win_rate_pct": round((w_wins / len(known_whale)) * 100.0, 2) if known_whale else 0.0,
+            "total_pnl_sol": round(sum(float(t["pnl_sol"]) for t in known_whale), 6),
+            "avg_hold_seconds": round(
+                sum(float(t.get("hold_seconds") or 0.0) for t in closed_whale) / len(closed_whale), 1
+            )
+            if closed_whale
+            else 0.0,
+        }
+
+        return {
+            "focus_state": st["focus_state"],
+            "execution_mode": cfg.EXECUTION_MODE,
+            "hunting_lane": cfg.HUNTING_LANE,
+            "active_mint": primary_pos.get("mint") if primary_pos else None,
+            "active_symbol": primary_pos.get("symbol") if primary_pos else None,
+            "active_position": st.get("active_position"),
+            "whale_position": whale_positions[0] if whale_positions else None,
+            "chart_positions": chart_positions,
+            "whale_positions": whale_positions,
+            "active_positions": active_positions,
+            "max_chart_positions": cfg.MAX_CHART_POSITIONS,
+            "max_whale_positions": cfg.MAX_WHALE_POSITIONS,
+            "active_watchlist": active_watchlist_payload,
+            "x_discovery": {
+                "enabled": cfg.ENABLE_X_DISCOVERY,
+                "tweets_today": db.count_x_tweets_today(now=now_dt),
+                "daily_cap": cfg.X_DAILY_TWEET_CAP,
+                "active_signal_mints": len(active_social),
+                "last_poll_utc": db.get_x_last_poll_utc(),
+            },
+            "whale_discovery": {
+                "enabled": cfg.ENABLE_HELIUS_WHALE_WEBHOOK,
+                "tracked_wallet_count": len(tracked_wallets),
+                "active_whale_mints": len(active_whales),
+                "events_today": events_today,
+                "total_sol_volume_today": sol_vol_today,
+                "active_signals": enriched_signals,
+                "recent_events": recent_whale_events,
+                "roster": whale_roster,
+                "whale_trades": open_whale_rows + closed_whale_rows,
+                "whale_stats": whale_stats,
+            },
+            "live_jupiter_pnl": live_pnl,
+            "sol_balance": round(float(st["sol_balance"]), 6),
+            "daily_pnl_sol": round(daily_pnl, 6),
+            "daily_max_loss_hit": daily_loss_hit,
+            "latest_decision_1_rationale": st.get("last_decision_rationale") or "",
+            "decision_1_rationales": db.get_recent_decisions(limit=15),
+            "recent_trades": recent_trades,
+            "closed_trades_summary": closed_summary,
+            "active_cooldowns": db.get_active_cooldowns(now=now_dt),
+            "updated_at": now_dt.isoformat(),
+        }
+
+    return router

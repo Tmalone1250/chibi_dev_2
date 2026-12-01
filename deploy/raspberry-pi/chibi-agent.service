@@ -1,0 +1,19 @@
+[Unit]
+Description=Chibi Autonomous Solana Trading Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/chibi_dev_2/backend
+EnvironmentFile=/home/pi/chibi_dev_2/backend/.env
+ExecStart=/home/pi/chibi_dev_2/backend/.venv/bin/python -m chibi.main
+Restart=always
+RestartSec=5
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

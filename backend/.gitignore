@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Databases & Runtime State
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+data/
+
+# Node / Next.js / Playwright
+node_modules/
+dashboard/.next/
+dashboard/out/
+dashboard/playwright-report/
+dashboard/test-results/
+.vercel/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
