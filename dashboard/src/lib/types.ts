@@ -13,6 +13,19 @@ export interface BreakoutTelemetry {
   detected: boolean;
 }
 
+export interface PositionAssessmentSnapshot {
+  mint: string;
+  opened_at: string;
+  symbol: string;
+  action: "HOLD" | "PROTECT" | "EXIT" | "INSUFFICIENT_EVIDENCE" | string;
+  confidence: number;
+  rationale: string;
+  source: "gemini_live" | "deterministic_fallback" | "error" | string;
+  assessed_at: string;
+  observed_pnl_pct: number;
+  observed_liquidity_usd: number | null;
+}
+
 export interface LiveJupiterPnl {
   lifecycle_id?: string | null;
   opened_at?: string | null;
@@ -32,8 +45,15 @@ export interface LiveJupiterPnl {
   peak_sol_value: number;
   pnl_sol: number;
   pnl_pct: number;
+  mfe_pct?: number | null;
+  mae_pct?: number | null;
   breakeven_armed: boolean;
   trail_armed: boolean;
+  effective_hard_stop_pct?: number | null;
+  entry_rationale?: string;
+  entry_confidence?: number | null;
+  pending_exit_reason?: string | null;
+  last_ai_assessment?: PositionAssessmentSnapshot | null;
   retrace_low_sol: number | null;
   run_peak_sol: number | null;
   watch_started_at: string | null;

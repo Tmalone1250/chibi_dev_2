@@ -108,6 +108,19 @@ class ReentryDecision(BaseModel):
     rationale: str = ""
 
 
+class PositionAssessment(BaseModel):
+    mint: str
+    opened_at: str
+    symbol: str
+    action: Literal["HOLD", "PROTECT", "EXIT", "INSUFFICIENT_EVIDENCE"] = "INSUFFICIENT_EVIDENCE"
+    confidence: float = 0.0
+    rationale: str = ""
+    source: Literal["gemini_live", "deterministic_fallback", "error"] = "error"
+    assessed_at: str = ""
+    observed_pnl_pct: float = 0.0
+    observed_liquidity_usd: Optional[float] = None
+
+
 class PendingOrder(BaseModel):
     lane: Literal["chart_slot", "whale_slot"] = "chart_slot"
     side: Literal["BUY", "PARTIAL_SELL", "SELL"]
@@ -120,6 +133,7 @@ class PendingOrder(BaseModel):
     strategy: str = "SCALPER"
     reason: str = ""
     rationale: str = ""
+    entry_confidence: Optional[float] = None
     target_state: str = FocusState.IN_POSITION.value
     apply_cooldown: bool = False
     triggering_wallets: list[str] = Field(default_factory=list)
@@ -161,6 +175,11 @@ class ActivePosition(BaseModel):
     mae_pct: float = 0.0
     breakeven_armed: bool = False
     trail_armed: bool = False
+    effective_hard_stop_pct: Optional[float] = None
+    entry_rationale: str = ""
+    entry_confidence: Optional[float] = None
+    pending_exit_reason: Optional[str] = None
+    last_ai_assessment: Optional[dict[str, Any]] = None
     entry_liquidity_usd: float = 0.0
     last_liquidity_usd: Optional[float] = None
     last_5m_buy_ratio: Optional[float] = None

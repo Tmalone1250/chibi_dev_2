@@ -27,6 +27,9 @@ def _build_slot_pnl(p: dict[str, Any], slot_name: str, default_strategy: str) ->
         "slot": slot_name,
         "mint": p.get("mint"),
         "symbol": p.get("symbol"),
+        "opened_at": p.get("opened_at"),
+        "pair_address": p.get("pair_address"),
+        "dex_id": p.get("dex_id"),
         "strategy": str(
             p.get("strategy")
             or ("WHALE_SCALP" if slot_name == "whale_slot" else default_strategy)
@@ -41,8 +44,15 @@ def _build_slot_pnl(p: dict[str, Any], slot_name: str, default_strategy: str) ->
         "peak_sol_value": round(pk_sol, 6),
         "pnl_sol": round(p_sol, 6),
         "pnl_pct": round(p_pct, 2),
+        "mfe_pct": p.get("mfe_pct"),
+        "mae_pct": p.get("mae_pct"),
         "breakeven_armed": bool(p.get("breakeven_armed", False)),
         "trail_armed": bool(p.get("trail_armed", False)),
+        "effective_hard_stop_pct": p.get("effective_hard_stop_pct"),
+        "entry_rationale": p.get("entry_rationale") or "",
+        "entry_confidence": p.get("entry_confidence"),
+        "pending_exit_reason": p.get("pending_exit_reason"),
+        "last_ai_assessment": p.get("last_ai_assessment"),
         "retrace_low_sol": p.get("retrace_low_sol"),
         "run_peak_sol": p.get("run_peak_sol"),
         "watch_started_at": p.get("watch_started_at"),

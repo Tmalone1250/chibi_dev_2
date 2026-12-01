@@ -127,8 +127,15 @@ def evaluate_chart_exit(
             entry_liquidity_usd=float(pos.get("entry_liquidity_usd") or 0.0),
         )
 
-    # Priority 0: HARD_STOP_LOSS (unconditional)
-    if pnl_frac <= -config.HARD_STOP_LOSS_PCT:
+    # Priority 0: HARD_STOP_LOSS (unconditional; respects tightened effective_hard_stop_pct, never loosens)
+    eff_sl_pct = config.HARD_STOP_LOSS_PCT
+    raw_eff_sl = pos.get("effective_hard_stop_pct")
+    if raw_eff_sl is not None:
+        try:
+            eff_sl_pct = min(eff_sl_pct, max(0.01, float(raw_eff_sl)))
+        except (TypeError, ValueError):
+            pass
+    if pnl_frac <= -eff_sl_pct:
         return ExitDecision(
             priority=0,
             order=_make_order("SELL", token_amount, f"HARD_STOP_LOSS ({pnl_pct:+.1f}%)"),

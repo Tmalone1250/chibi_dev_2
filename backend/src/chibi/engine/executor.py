@@ -270,6 +270,8 @@ async def _execute_buy(
             fee_accounting_status=fee_status,  # type: ignore[arg-type]
             current_sol_value=round(required_sol, 6),
             peak_sol_value=round(required_sol, 6),
+            entry_rationale=order.rationale,
+            entry_confidence=order.entry_confidence,
             entry_liquidity_usd=order.entry_liquidity_usd,
             reentry_count=1 if order.is_reentry_same_mint else 0,
         )
@@ -390,15 +392,31 @@ async def _execute_exit(
 
         price_impact_raw = str((order_resp or {}).get("priceImpactPct") or "")
         if mode == "paper":
-            if order_resp and order_resp.get("outAmount"):
-                received_sol = int(order_resp["outAmount"]) / 1e9
-            else:
-                cur_val = float(existing_pos.get("current_sol_value") or existing_pos.get("entry_sol") or 0.0)
-                received_sol = (
-                    cur_val * config.PARTIAL_TP_SELL_FRACTION
-                    if order.side == "PARTIAL_SELL"
-                    else cur_val
+            raw_out = (order_resp or {}).get("outAmount")
+            try:
+                out_lamports = int(raw_out) if raw_out is not None else 0
+            except (TypeError, ValueError):
+                out_lamports = 0
+            if out_lamports <= 0:
+                # Never fabricate a paper settlement without an executable quote; preserve position & pending exit
+                updated_lane = []
+                for p in lane_list:
+                    pc = dict(p)
+                    if pc.get("mint") == order.mint and (
+                        not order.opened_at or pc.get("opened_at") == order.opened_at
+                    ):
+                        pc["pending_exit_reason"] = order.reason
+                    updated_lane.append(pc)
+                ledger.update_lane_positions_only(lane=order.lane, positions=updated_lane)
+                logger.warning(
+                    "[Executor] Paper %s quote unavailable for $%s (%s) — preserving position with pending_exit_reason=%s",
+                    order.side,
+                    order.symbol,
+                    order.mint[:8],
+                    order.reason,
                 )
+                return {"executed": False, "reason": "PAPER_EXIT_QUOTE_UNAVAILABLE"}
+            received_sol = out_lamports / 1e9
             tx_sig = f"paper-{order.side}-{order.mint[:8]}-{uuid.uuid4().hex[:6]}"
             fee_sol: Optional[float] = config.PAPER_TX_FEE_SOL
             fee_status = "PAPER_ASSUMED"

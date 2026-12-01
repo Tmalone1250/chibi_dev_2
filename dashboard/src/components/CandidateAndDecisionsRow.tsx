@@ -190,16 +190,28 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-semibold text-slate-100">${item.symbol}</span>
+                    {/* Phase badge: visually distinguish ENTRY vs POSITION assessments */}
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        item.phase === "POSITION"
+                          ? "border-cyan-500/40 bg-cyan-500/10 text-cyan-300"
+                          : "border-slate-700/80 bg-slate-900 text-slate-400"
+                      }`}
+                    >
+                      {item.phase}
+                    </span>
                     {/* AI Recommendation badge */}
                     <span
                       className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
                         item.kind === "gate_or_error"
                           ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                          : item.action === "BUY"
+                          : item.action === "BUY" || item.action === "HOLD"
                             ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
-                            : item.action === "REJECT"
-                              ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                              : "border-slate-700 bg-slate-800 text-slate-300"
+                            : item.action === "PROTECT"
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                              : item.action === "REJECT" || item.action === "EXIT"
+                                ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                                : "border-slate-700 bg-slate-800 text-slate-300"
                       }`}
                     >
                       AI: {item.kind === "gate_or_error" ? "GATE/ERR" : item.action}
@@ -208,7 +220,7 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
                         : ""}
                     </span>
                     {/* Final Execution Decision badge (distinct from AI recommendation) */}
-                    {item.approved !== null && (
+                    {item.approved !== null && item.phase !== "POSITION" && (
                       <span
                         className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
                           item.approved

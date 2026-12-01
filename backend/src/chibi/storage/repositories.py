@@ -452,13 +452,13 @@ class RepositoriesMixin:
             ]
 
     def get_latest_decisions_per_mint(self, limit: int = 25) -> list[dict[str, Any]]:
-        """Return only the latest decision row for each distinct mint, newest first."""
+        """Return the latest decision row for each distinct (mint, phase), newest first."""
         with self._lock:
             rows = self._conn.execute(
                 """
                 SELECT timestamp, mint, symbol, phase, action, confidence, scores_json, rationale
                 FROM (
-                    SELECT *, ROW_NUMBER() OVER (PARTITION BY mint ORDER BY id DESC) AS rn
+                    SELECT *, ROW_NUMBER() OVER (PARTITION BY mint, phase ORDER BY id DESC) AS rn
                     FROM decisions_log
                 )
                 WHERE rn = 1

@@ -120,13 +120,21 @@ class AgentConfig(BaseSettings):
     MIN_MOMENTUM_SCORE: float = 3.0
     MAX_VAMP_ENTRY: float = 0.55
 
-    # --- Paper-Only AI_DIRECTED_ENTRY Strategy ---
+    # --- Paper-Only AI_DIRECTED_ENTRY & Autonomous Position Manager ---
     AI_DIRECTED_ENTRY_ENABLED: bool = False
     AI_DIRECTED_MIN_CONFIDENCE: float = 0.70
     AI_DIRECTED_MIN_NARRATIVE_SCORE: float = 2.0
     AI_DIRECTED_MIN_MOMENTUM_SCORE: float = 2.5
     AI_DIRECTED_MAX_VAMP_SCORE: float = 0.55
     AI_DIRECTED_MIN_SOAK_SECONDS: float = 30.0
+    AI_POSITION_MANAGER_ENABLED: bool = True
+    AI_POSITION_POLL_SECONDS: float = 45.0
+    AI_POSITION_MIN_REASSESS_SECONDS: float = 15.0
+    AI_POSITION_MATERIAL_PNL_DELTA_PCT: float = 4.0
+    AI_POSITION_MATERIAL_LIQ_DROP_PCT: float = 5.0
+    AI_POSITION_MAX_AGE_SECONDS: float = 90.0
+    AI_POSITION_MIN_EXIT_CONFIDENCE: float = 0.65
+    AI_POSITION_PROTECT_TIGHTEN_SL_PCT: float = 0.05
     MAX_TOP10_HOLDERS_PCT: float = 20.0
     MIN_LP_LOCKED_PCT: float = 95.0
     SAFETY_CACHE_TTL_SECONDS: Optional[float] = None
@@ -223,6 +231,10 @@ class AgentConfig(BaseSettings):
             and self.AI_DIRECTED_ENTRY_ENABLED
             and "AI_DIRECTED_ENTRY" in self.enabled_chart_strategies()
         )
+
+    def is_ai_position_manager_active(self) -> bool:
+        """Autonomous AI position management is strictly paper-only."""
+        return self.EXECUTION_MODE == "paper" and self.AI_POSITION_MANAGER_ENABLED
 
     def lane_bounds(self) -> tuple[float, float, float]:
         """Return (min_mc_usd, max_mc_usd, min_age_seconds) for the active hunting lane."""

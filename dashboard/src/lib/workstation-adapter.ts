@@ -5,8 +5,8 @@
 
 import type {
   ClosedTrade,
-  DecisionLogEntry,
   LiveJupiterPnl,
+  PositionAssessmentSnapshot,
   TelemetryPayload,
   WatchlistSlot,
 } from "./types";
@@ -31,6 +31,10 @@ export interface WorkstationPosition {
   realizedPartialPnlSol: number | null;
   breakevenArmed: boolean;
   trailArmed: boolean;
+  effectiveHardStopPct: number | null;
+  pendingExitReason: string | null;
+  lastAiAssessment: PositionAssessmentSnapshot | null;
+  openedAt: string | null;
   watchingReentry: boolean;
   watchStartedAt: string | null;
   lastLiquidityUsd: number | null;
@@ -207,6 +211,12 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
         : null,
       breakevenArmed: Boolean(raw.breakeven_armed),
       trailArmed: Boolean(raw.trail_armed),
+      effectiveHardStopPct: isFiniteNum(raw.effective_hard_stop_pct)
+        ? raw.effective_hard_stop_pct
+        : null,
+      pendingExitReason: raw.pending_exit_reason || null,
+      lastAiAssessment: raw.last_ai_assessment ?? null,
+      openedAt: raw.opened_at || null,
       watchingReentry: Boolean(raw.watch_started_at),
       watchStartedAt: raw.watch_started_at || null,
       lastLiquidityUsd: isPositiveFinite(raw.last_liquidity_usd) ? raw.last_liquidity_usd : null,
@@ -292,27 +302,30 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
     };
   });
 
-  // Deduplicate AI decisions by mint (newest-first), keeping the latest metrics per unique mint
-  const seenDecisionMints = new Set<string>();
+  // Deduplicate AI decisions by (mint, phase) newest-first so ENTRY and POSITION rows stay distinct
+  const seenDecisionKeys = new Set<string>();
   const decisions: WorkstationDecisionItem[] = [];
   for (const d of payload.decision_1_rationales ?? []) {
     const mintKey = (d.mint || "").trim();
-    if (mintKey) {
-      if (seenDecisionMints.has(mintKey)) continue;
-      seenDecisionMints.add(mintKey);
+    const phaseKey = (d.phase || "ENTRY").toUpperCase();
+    const dedupKey = mintKey ? `${mintKey}:${phaseKey}` : "";
+    if (dedupKey) {
+      if (seenDecisionKeys.has(dedupKey)) continue;
+      seenDecisionKeys.add(dedupKey);
     }
     const rat = d.rationale || "";
     const sc = (d.scores ?? {}) as Record<string, unknown>;
     const isGateOrErr =
       rat.startsWith("Decision API error") ||
-      d.phase?.toUpperCase().includes("SAFETY") ||
-      d.phase?.toUpperCase().includes("GATE");
+      rat.startsWith("Position Decision API error") ||
+      phaseKey.includes("SAFETY") ||
+      phaseKey.includes("GATE");
     decisions.push({
-      id: mintKey || `${d.timestamp}:${decisions.length}`,
+      id: dedupKey || `${d.timestamp}:${decisions.length}`,
       timestamp: d.timestamp,
       symbol: d.symbol || "UNKNOWN",
       mint: d.mint,
-      phase: d.phase || "ENTRY",
+      phase: phaseKey,
       action: d.action || "UNKNOWN",
       confidence: isFiniteNum(d.confidence) ? d.confidence : null,
       approved: typeof sc.approved === "boolean" ? sc.approved : null,

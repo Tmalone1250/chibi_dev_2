@@ -144,6 +144,18 @@ export function SelectedPositionPanel({ position, vm, stale }: Props) {
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
               <span
                 className={`rounded border px-2 py-0.5 ${
+                  position.effectiveHardStopPct !== null
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                    : "border-slate-800 bg-slate-950 text-slate-400"
+                }`}
+              >
+                SL: -
+                {position.effectiveHardStopPct !== null
+                  ? `${(position.effectiveHardStopPct * 100).toFixed(0)}% (tightened)`
+                  : "10%"}
+              </span>
+              <span
+                className={`rounded border px-2 py-0.5 ${
                   position.breakevenArmed
                     ? "border-cyan-500/40 bg-cyan-500/10 text-cyan-300"
                     : "border-slate-800 bg-slate-950 text-slate-500"
@@ -181,6 +193,59 @@ export function SelectedPositionPanel({ position, vm, stale }: Props) {
                 <span className="text-slate-400">
                   5m Buys {Math.round(position.last5mBuyRatio * 100)}%
                 </span>
+              )}
+            </div>
+
+            {position.pendingExitReason && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 font-mono text-[11px] text-amber-200"
+              >
+                PENDING EXIT (awaiting executable quote): {position.pendingExitReason}
+              </div>
+            )}
+
+            {/* Latest AI Position Assessment */}
+            <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                <span className="font-sans text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                  AI Position Assessment
+                </span>
+                {position.lastAiAssessment ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        position.lastAiAssessment.action === "EXIT"
+                          ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                          : position.lastAiAssessment.action === "PROTECT"
+                            ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                            : position.lastAiAssessment.action === "HOLD"
+                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                              : "border-slate-700 bg-slate-800 text-slate-300"
+                      }`}
+                    >
+                      {position.lastAiAssessment.action}{" "}
+                      {Math.round(position.lastAiAssessment.confidence * 100)}%
+                    </span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                      {position.lastAiAssessment.source === "gemini_live"
+                        ? "Gemini Live"
+                        : position.lastAiAssessment.source === "deterministic_fallback"
+                          ? "Fallback"
+                          : "API Error"}
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {formatRelativeTime(position.lastAiAssessment.assessed_at)}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-slate-500">Awaiting first assessment</span>
+                )}
+              </div>
+              {position.lastAiAssessment?.rationale && (
+                <p className="mt-1.5 font-mono text-[11px] text-slate-400">
+                  {position.lastAiAssessment.rationale}
+                </p>
               )}
             </div>
           </div>

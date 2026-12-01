@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from chibi.config import AgentConfig
-from chibi.domain.models import AlphaDecision, CandidateToken, ReentryDecision
+from chibi.domain.models import AlphaDecision, CandidateToken, PositionAssessment, ReentryDecision
 
 logger = logging.getLogger("chibi.clients.gemini_decisions")
 
@@ -352,3 +354,148 @@ class GeminiDecisionClient:
         except Exception as exc:
             logger.warning("Gemini Leg 2 decision failed: %s", exc)
             return ReentryDecision(mint=mint, approved=False, rationale=f"Leg2 error: {exc}")
+
+    async def evaluate_positions_batch(
+        self,
+        position_contexts: list[dict[str, Any]],
+        *,
+        config: AgentConfig,
+        timeout_seconds: float = 12.0,
+    ) -> dict[str, PositionAssessment]:
+        """Fresh batched open-position assessment (HOLD / PROTECT / EXIT / INSUFFICIENT_EVIDENCE).
+
+        Never reuses _narrative_cache. Keyed by f"{mint}:{opened_at}".
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        results: dict[str, PositionAssessment] = {}
+        if not position_contexts:
+            return results
+
+        if not self.api_key or self.api_key == "your_gemini_api_key_here":
+            for ctx in position_contexts:
+                key = f"{ctx['mint']}:{ctx['opened_at']}"
+                pnl_pct = float(ctx.get("gross_pnl_pct") or 0.0)
+                buy_ratio = ctx.get("buy_ratio_5m")
+                if pnl_pct >= 10.0:
+                    act, conf = "PROTECT", 0.72
+                elif buy_ratio is not None and float(buy_ratio) < 0.35 and pnl_pct < 0:
+                    act, conf = "EXIT", 0.70
+                else:
+                    act, conf = "HOLD", 0.60
+                results[key] = PositionAssessment(
+                    mint=ctx["mint"],
+                    opened_at=ctx["opened_at"],
+                    symbol=ctx["symbol"],
+                    action=act,  # type: ignore[arg-type]
+                    confidence=conf,
+                    rationale=f"Deterministic fallback (GEMINI_API_KEY unset): pnl={pnl_pct:+.1f}%",
+                    source="deterministic_fallback",
+                    assessed_at=now_iso,
+                    observed_pnl_pct=pnl_pct,
+                    observed_liquidity_usd=ctx.get("current_liquidity_usd"),
+                )
+            return results
+
+        lines = [
+            "Assess each open Solana memecoin paper position using the live metrics below and choose the best risk-adjusted action:"
+        ]
+        questions: dict[str, dict[str, Any]] = {}
+
+        for idx, ctx in enumerate(position_contexts):
+            tag = f"POS_{idx} (${ctx['symbol']})"
+            prefix = f"p{idx}"
+            liq_drop = ctx.get("liquidity_drop_pct")
+            liq_drop_str = f"{liq_drop:+.1f}%" if liq_drop is not None else "unknown"
+            buy_ratio = ctx.get("buy_ratio_5m")
+            br_str = f"{buy_ratio:.0%}" if buy_ratio is not None else "unknown"
+            net_pnl = ctx.get("est_net_pnl_sol")
+            net_pnl_str = f"{net_pnl:+.4f} SOL" if net_pnl is not None else "unknown"
+            mom_delta = ctx.get("pnl_delta_since_last_pct")
+            mom_delta_str = f"{mom_delta:+.1f}%" if mom_delta is not None else "n/a"
+
+            lines.append(
+                f"[{tag}] mint={ctx['mint']} opened_at={ctx['opened_at']} held={int(ctx.get('holding_seconds') or 0)}s | "
+                f"entry_sol={ctx.get('entry_sol', 0):.4f} rem_basis={ctx.get('remaining_basis_sol', 0):.4f} "
+                f"curr_val={ctx.get('current_sol_value', 0):.4f} | "
+                f"gross_pnl={ctx.get('gross_pnl_sol', 0):+.4f} SOL ({ctx.get('gross_pnl_pct', 0):+.1f}%) "
+                f"est_net_pnl={net_pnl_str} est_exit_fee={ctx.get('est_exit_fee_sol', 0):.4f} SOL | "
+                f"peak_pnl={ctx.get('peak_pnl_pct', 0):+.1f}% mfe={ctx.get('mfe_pct', 0):+.1f}% mae={ctx.get('mae_pct', 0):+.1f}% "
+                f"pnl_delta_since_last={mom_delta_str} | "
+                f"5m_change={ctx.get('price_change_5m_pct', 0):+.1f}% 1h_change={ctx.get('price_change_1h_pct', 0):+.1f}% "
+                f"vol_5m=${ctx.get('volume_5m_usd', 0):,.0f} vol_1h=${ctx.get('volume_1h_usd', 0):,.0f} | "
+                f"5m_buy_ratio={br_str} ({ctx.get('buys_5m', 0)}B/{ctx.get('sells_5m', 0)}S) "
+                f"liq=${ctx.get('current_liquidity_usd') or 0:,.0f} (vs_entry={liq_drop_str}) | "
+                f"protection=[sl=-{ctx.get('effective_sl_pct', 10.0):.1f}% be={ctx.get('breakeven_armed')} "
+                f"trail={ctx.get('trail_armed')} partial_tp={ctx.get('partial_tp_taken')}] | "
+                f"entry_conf={ctx.get('entry_confidence') or 'n/a'} entry_rationale={str(ctx.get('entry_rationale') or '')[:160]}"
+            )
+            questions[f"{prefix}_position_action"] = {
+                "type": "choice",
+                "instructions": f"Select the optimal position management action for {tag}.",
+                "criteria": {
+                    "HOLD": "Momentum and liquidity remain healthy; let the position work under existing stops.",
+                    "PROTECT": "Position has meaningful gains or early momentum fatigue; tighten stops/trail to lock in protection without exiting yet.",
+                    "EXIT": "Momentum has broken down, sell pressure dominates, or thesis is invalidated; close the position now.",
+                    "INSUFFICIENT_EVIDENCE": "Market or flow data is incomplete or ambiguous; do not force an exit.",
+                },
+            }
+
+        try:
+            logger.info(
+                "[Gemini] Calling %s for %d open position(s): %s",
+                self.model,
+                len(position_contexts),
+                ", ".join(c["symbol"] for c in position_contexts),
+            )
+            resp = await asyncio.wait_for(
+                self._get_client().aio.decisions.create(
+                    model=self.model,
+                    input="\n".join(lines),
+                    questions=questions,
+                ),
+                timeout=timeout_seconds,
+            )
+            answers = normalize_decision_answers(resp)
+            for idx, ctx in enumerate(position_contexts):
+                key = f"{ctx['mint']}:{ctx['opened_at']}"
+                ans = answers.get(f"p{idx}_position_action") or {}
+                raw_act = str(ans.get("choice") or "INSUFFICIENT_EVIDENCE").upper()
+                action = (
+                    raw_act
+                    if raw_act in ("HOLD", "PROTECT", "EXIT", "INSUFFICIENT_EVIDENCE")
+                    else "INSUFFICIENT_EVIDENCE"
+                )
+                conf = float(ans.get("confidence") or 0.0)
+                if conf <= 0.0 and isinstance(ans.get("probabilities"), dict):
+                    conf = float(ans["probabilities"].get(action, 0.0))
+                pnl_pct = float(ctx.get("gross_pnl_pct") or 0.0)
+                results[key] = PositionAssessment(
+                    mint=ctx["mint"],
+                    opened_at=ctx["opened_at"],
+                    symbol=ctx["symbol"],
+                    action=action,  # type: ignore[arg-type]
+                    confidence=round(conf, 4),
+                    rationale=f"Decision-1 Position: {action} ({conf:.0%}) | pnl={pnl_pct:+.1f}% held={int(ctx.get('holding_seconds') or 0)}s",
+                    source="gemini_live",
+                    assessed_at=now_iso,
+                    observed_pnl_pct=round(pnl_pct, 2),
+                    observed_liquidity_usd=ctx.get("current_liquidity_usd"),
+                )
+        except Exception as exc:
+            logger.warning("[Gemini] Position assessment call failed: %s", exc)
+            for ctx in position_contexts:
+                key = f"{ctx['mint']}:{ctx['opened_at']}"
+                results[key] = PositionAssessment(
+                    mint=ctx["mint"],
+                    opened_at=ctx["opened_at"],
+                    symbol=ctx["symbol"],
+                    action="INSUFFICIENT_EVIDENCE",
+                    confidence=0.0,
+                    rationale=f"Position Decision API error: {exc}",
+                    source="error",
+                    assessed_at=now_iso,
+                    observed_pnl_pct=round(float(ctx.get("gross_pnl_pct") or 0.0), 2),
+                    observed_liquidity_usd=ctx.get("current_liquidity_usd"),
+                )
+
+        return results

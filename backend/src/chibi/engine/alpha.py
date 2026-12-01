@@ -425,6 +425,7 @@ async def run_alpha_node(
         strategy=winner_strat,
         reason=winner_strat if winner_strat == "AI_DIRECTED_ENTRY" else f"ALPHA_{winner_strat}",
         rationale=winner_dec.rationale,
+        entry_confidence=winner_dec.action_confidence,
         target_state=FocusState.IN_POSITION.value,
         entry_liquidity_usd=winner_cand.liquidity_usd,
         approved_at=now_dt.isoformat(),
