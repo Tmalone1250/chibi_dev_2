@@ -161,6 +161,7 @@ class GeckoTerminalClient:
                     self._consecutive_429 += 1
                     backoff = min(120.0, 30.0 * (2 ** (self._consecutive_429 - 1)))
                     self._backoff_until = (time.time() if now_ts is None else now_ts) + backoff
+                    logger.warning("[GeckoTerminal] HTTP 429 on OHLCV %s (%s) — backing off %.0fs", pair_address[:8], tf, backoff)
                     return OhlcvFetchResult(
                         candles=list(cached["candles"]) if cached else [],
                         timeframe=tf,

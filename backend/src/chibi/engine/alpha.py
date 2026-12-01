@@ -145,7 +145,7 @@ async def run_alpha_node(
         else:
             vamp_strikes = 0
 
-        if dec.narrative_strength < 2.0 and dec.momentum_quality < 2.0:
+        if dec.narrative_strength < 2.0 and dec.momentum_quality < 2.0 and not dec.rationale.startswith("Decision API error"):
             db.remove_from_watchlist(mint)
             db.set_cooldown(mint, minutes=config.LOW_SCORE_COOLDOWN_MINUTES, reason="LOW_SCORE", now=now_dt)
             continue
@@ -226,6 +226,21 @@ async def run_alpha_node(
         )
         if approved:
             approved_pool.append((cand, sig, dec, entry))
+        logger.info(
+            "[Alpha] $%s | action=%s(%.0f%%) N=%.1f M=%.1f V=%.2f | setup=%s eligible=%s (%s) | leg2=%.0f | bt=%s | approved=%s",
+            cand.symbol,
+            dec.action,
+            dec.action_confidence * 100,
+            dec.narrative_strength,
+            dec.momentum_quality,
+            dec.is_copycat_vamp,
+            sig.setup_type,
+            sig.eligible,
+            sig.reason,
+            leg2_score,
+            f"{sig.breakout_telemetry.score}/{sig.breakout_telemetry.state}" if sig.breakout_telemetry else "none",
+            approved,
+        )
 
     if latest_rationale:
         db.set_last_decision_rationale(latest_rationale)

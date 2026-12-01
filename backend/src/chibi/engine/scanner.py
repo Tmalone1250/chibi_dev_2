@@ -260,4 +260,12 @@ async def run_scanner_node(
         active_mints.append(cand.mint)
 
     watchlist_now = db.get_watchlist()
+    logger.info(
+        "[Scanner] fetched=%d pairs=%d eligible=%d watchlist=%d (%s)",
+        len(fetch_mints),
+        len(best_pair_by_mint),
+        len(eligible),
+        len(watchlist_now),
+        ", ".join(f"${w['symbol']}" for w in watchlist_now) or "empty",
+    )
     return {"raw_candidates": [w["candidate"] for w in watchlist_now if w.get("candidate")]}

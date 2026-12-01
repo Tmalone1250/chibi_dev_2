@@ -50,6 +50,17 @@ def build_agent_graph(
             return {"safe_candidates": []}
 
         wl_by_mint = {w["mint"]: w for w in db.get_watchlist()}
+        unchecked_mints = [
+            cand["mint"]
+            for cand in raw
+            if cand.get("mint") and not (wl_by_mint.get(cand["mint"], {}).get("safety_passed"))
+        ]
+        batched_shield = (
+            await jupiter.fetch_shield_batch(http_client, unchecked_mints)
+            if unchecked_mints
+            else None
+        )
+
         safe: list[dict[str, Any]] = []
         for cand in raw:
             mint = cand.get("mint")
@@ -62,6 +73,7 @@ def build_agent_graph(
                 jup_is_sus=cand.get("jup_is_sus"),
                 persisted_passed=bool(wl and wl.get("safety_passed")),
                 persisted_checked_at=wl.get("safety_checked_at") if wl else None,
+                prefetched_shield=batched_shield,
             )
             if rep.passed:
                 if wl is not None:

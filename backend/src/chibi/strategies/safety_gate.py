@@ -144,6 +144,7 @@ class SafetyGate:
         jup_is_sus: Optional[bool] = None,
         persisted_passed: bool = False,
         persisted_checked_at: Optional[str] = None,
+        prefetched_shield: Optional[dict[str, Any]] = None,
     ) -> SafetyReport:
         now_dt = datetime.now(timezone.utc)
         now_ts = time.time()
@@ -199,8 +200,8 @@ class SafetyGate:
                 transient_only = False
                 reasons.extend(rc_reasons)
 
-        # 4. Jupiter Ultra Shield
-        shield_data = await self._jupiter.fetch_shield(client, mint)
+        # 4. Jupiter Ultra Shield (reuses batched payload when pre-fetched)
+        shield_data = prefetched_shield if prefetched_shield is not None else await self._jupiter.fetch_shield(client, mint)
         if shield_data is None:
             reasons.append("shield:unavailable/failed")
         else:

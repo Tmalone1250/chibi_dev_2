@@ -328,6 +328,15 @@ async def _execute_buy(
             route_pool_keys=",".join(route_keys) if route_keys else None,
             pool_route_status=route_status,
         )
+        logger.info(
+            "[Executor] BUY %s ($%s) %.4f SOL -> %d tokens | strat=%s | sig=%s",
+            order.mint[:8],
+            order.symbol,
+            required_sol,
+            out_amount,
+            order.strategy,
+            tx_sig,
+        )
         return {"executed": True, "side": "BUY", "tx_signature": tx_sig, "state": st}
     finally:
         if not released:
@@ -515,6 +524,16 @@ async def _execute_exit(
             position_mae_pct=existing_pos.get("mae_pct"),
             pair_address=order.pair_address,
             dex_id=order.dex_id,
+        )
+        logger.info(
+            "[Executor] %s %s ($%s) -> %.4f SOL | pnl=%+.4f SOL (%.1f%%) | reason=%s",
+            order.side,
+            order.mint[:8],
+            order.symbol,
+            received_sol,
+            pnl_delta,
+            pnl_pct,
+            order.reason,
         )
         return {"executed": True, "side": order.side, "tx_signature": tx_sig, "pnl_sol": pnl_delta, "state": st}
     finally:

@@ -84,6 +84,7 @@ class JupiterClient:
                 resp = await client.get(url, headers=self._headers(), timeout=10.0)
                 if resp.status_code == 429:
                     self._discovery_cache["backoff_until"] = time.time() + 60.0
+                    logger.warning("[Jupiter] HTTP 429 on discovery %s — backing off 60s", url)
                     break
                 if resp.status_code != 200:
                     continue
@@ -217,19 +218,30 @@ class JupiterClient:
             return {}, {}
 
     async def fetch_shield(self, client: httpx.AsyncClient, mint: str) -> Optional[dict[str, Any]]:
+        return await self.fetch_shield_batch(client, [mint])
+
+    async def fetch_shield_batch(
+        self, client: httpx.AsyncClient, mints: list[str]
+    ) -> Optional[dict[str, Any]]:
+        unique = list(dict.fromkeys(m.strip() for m in mints if m and m.strip()))
+        if not unique:
+            return None
         try:
             resp = await client.get(
                 self._config.JUPITER_SHIELD_URL,
-                params={"mints": mint},
+                params={"mints": ",".join(unique)},
                 headers=self._headers(),
                 timeout=10.0,
             )
+            if resp.status_code == 429:
+                logger.warning("[Jupiter] HTTP 429 on Shield batch (%d mints)", len(unique))
+                return None
             if resp.status_code != 200:
                 return None
             data = resp.json()
             return data if isinstance(data, dict) else None
         except Exception as exc:
-            logger.debug("Jupiter Shield error for %s: %s", mint, exc)
+            logger.debug("Jupiter Shield batch error: %s", exc)
             return None
 
     async def fetch_swap_order(
