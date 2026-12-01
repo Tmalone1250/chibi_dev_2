@@ -1,13 +1,39 @@
 /**
  * Server-only proxy helper for Next.js Route Handlers -> FastAPI backend.
- * Keeps BACKEND_API_URL and BACKEND_API_KEY strictly off the browser bundle,
- * supports local HTTP (localhost/127.0.0.1/private hosts) and HTTPS Cloudflare Tunnels,
- * and surfaces clear diagnostics on failure.
+ * - Uses BACKEND_API_URL (with SOLANA_AGENT_URL compatibility fallback), BACKEND_API_KEY, BACKEND_TIMEOUT_MS.
+ * - Never falls back to localhost in production / Vercel.
+ * - Enforces HTTPS for remote upstreams, rejects embedded credentials, rejects redirects on authenticated telemetry.
+ * - Distinguishes MISSING_CONFIG, INVALID_CONFIG, TIMEOUT, UPSTREAM_UNREACHABLE, UPSTREAM_UNAUTHORIZED,
+ *   UPSTREAM_HTTP_ERROR, INVALID_JSON, and INVALID_SCHEMA without leaking secrets or raw upstream bodies.
  */
 
-const DEFAULT_BACKEND_URL = "http://127.0.0.1:8002";
+const LOCAL_DEV_DEFAULT_URL = "http://127.0.0.1:8002";
 const DEFAULT_TIMEOUT_MS = 8000;
 const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
+
+export type ProxyErrorCode =
+  | "MISSING_CONFIG"
+  | "INVALID_CONFIG"
+  | "TIMEOUT"
+  | "UPSTREAM_UNREACHABLE"
+  | "UPSTREAM_UNAUTHORIZED"
+  | "UPSTREAM_HTTP_ERROR"
+  | "INVALID_JSON"
+  | "INVALID_SCHEMA";
+
+export class ProxyConfigError extends Error {
+  readonly code: "MISSING_CONFIG" | "INVALID_CONFIG";
+
+  constructor(code: "MISSING_CONFIG" | "INVALID_CONFIG", message: string) {
+    super(message);
+    this.name = "ProxyConfigError";
+    this.code = code;
+  }
+}
+
+function isProductionRuntime(): boolean {
+  return process.env.VERCEL === "1" || process.env.NODE_ENV === "production";
+}
 
 function isPrivateOrLocalHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
@@ -21,18 +47,39 @@ function isPrivateOrLocalHost(hostname: string): boolean {
 }
 
 export function resolveBackendOrigin(): URL {
-  const raw = (
+  const configured = (
     process.env.BACKEND_API_URL ||
     process.env.SOLANA_AGENT_URL ||
-    DEFAULT_BACKEND_URL
+    ""
   ).trim();
-  const origin = new URL(raw);
+
+  if (!configured) {
+    if (isProductionRuntime()) {
+      throw new ProxyConfigError(
+        "MISSING_CONFIG",
+        "Backend telemetry origin is not configured.",
+      );
+    }
+    return new URL(LOCAL_DEV_DEFAULT_URL);
+  }
+
+  let origin: URL;
+  try {
+    origin = new URL(configured);
+  } catch {
+    throw new ProxyConfigError("INVALID_CONFIG", "Backend telemetry origin URL is invalid.");
+  }
+
   if (origin.username || origin.password) {
-    throw new Error("BACKEND_API_URL must not contain embedded credentials");
+    throw new ProxyConfigError(
+      "INVALID_CONFIG",
+      "Backend telemetry origin must not contain embedded credentials.",
+    );
   }
   if (origin.protocol !== "https:" && !isPrivateOrLocalHost(origin.hostname)) {
-    throw new Error(
-      `Refusing insecure HTTP to remote host '${origin.hostname}'. Use https:// (e.g., Cloudflare Tunnel).`,
+    throw new ProxyConfigError(
+      "INVALID_CONFIG",
+      "Remote backend telemetry origin must use HTTPS.",
     );
   }
   return origin;
@@ -43,62 +90,128 @@ export function resolveTimeoutMs(): number {
   return Number.isFinite(parsed) && parsed >= 1000 ? parsed : DEFAULT_TIMEOUT_MS;
 }
 
+export function isValidReconstructedTelemetry(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return false;
+  }
+  const obj = payload as Record<string, unknown>;
+  if (typeof obj.focus_state !== "string" || typeof obj.execution_mode !== "string") {
+    return false;
+  }
+  if (typeof obj.sol_balance !== "number" || !Number.isFinite(obj.sol_balance)) {
+    return false;
+  }
+  if (typeof obj.daily_pnl_sol !== "number" || !Number.isFinite(obj.daily_pnl_sol)) {
+    return false;
+  }
+  const hasPositions =
+    Array.isArray(obj.active_positions) ||
+    Array.isArray(obj.chart_positions) ||
+    Array.isArray(obj.whale_positions);
+  return hasPositions;
+}
+
+function errorResponse(code: ProxyErrorCode, detail: string, status: number): Response {
+  return Response.json(
+    { detail, code },
+    { status, headers: NO_STORE_HEADERS },
+  );
+}
+
 export async function proxyBackendJson(
   path: string,
-  options?: { method?: "GET" | "POST"; body?: string; search?: string },
+  options?: {
+    method?: "GET" | "POST";
+    body?: string;
+    search?: string;
+    validate?: (payload: unknown) => boolean;
+  },
 ): Promise<Response> {
   const method = options?.method ?? "GET";
+  let origin: URL;
   try {
-    const origin = resolveBackendOrigin();
-    const target = new URL(path, origin);
-    if (options?.search) {
-      target.search = options.search;
+    origin = resolveBackendOrigin();
+  } catch (err) {
+    if (err instanceof ProxyConfigError) {
+      return errorResponse(err.code, err.message, 503);
     }
+    return errorResponse("INVALID_CONFIG", "Invalid backend configuration.", 503);
+  }
 
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-    };
-    const apiKey = (process.env.BACKEND_API_KEY || "").trim();
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-    }
-    if (options?.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-    }
+  const target = new URL(path, origin);
+  if (options?.search) {
+    target.search = options.search;
+  }
 
-    const upstream = await fetch(target.href, {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  const apiKey = (process.env.BACKEND_API_KEY || "").trim();
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  if (options?.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(target.href, {
       method,
       headers,
       body: options?.body,
       cache: "no-store",
-      redirect: target.protocol === "https:" ? "follow" : "error",
+      // Reject redirects so Bearer credentials or authenticated telemetry are never redirected unexpectedly
+      redirect: "error",
       signal: AbortSignal.timeout(resolveTimeoutMs()),
     });
-
-    const text = await upstream.text();
-    let parsed: unknown = null;
-    try {
-      parsed = text ? JSON.parse(text) : {};
-    } catch {
-      parsed = { detail: text || `Upstream returned HTTP ${upstream.status}` };
-    }
-
-    return Response.json(parsed, {
-      status: upstream.status,
-      headers: NO_STORE_HEADERS,
-    });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unknown proxy error";
-    console.error(`[backend-proxy] ${method} ${path} failed:`, message);
-    return Response.json(
-      {
-        detail: "Backend unreachable",
-        error: message,
-        path,
-      },
-      { status: 503, headers: NO_STORE_HEADERS },
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError");
+    console.error(`[backend-proxy] ${method} ${path} failed (${isTimeout ? "TIMEOUT" : "UNREACHABLE"})`);
+    return errorResponse(
+      isTimeout ? "TIMEOUT" : "UPSTREAM_UNREACHABLE",
+      isTimeout ? "Backend telemetry request timed out." : "Backend telemetry service is unreachable.",
+      503,
     );
   }
+
+  if (upstream.status === 401 || upstream.status === 403) {
+    return errorResponse(
+      "UPSTREAM_UNAUTHORIZED",
+      "Backend telemetry authentication failed.",
+      upstream.status,
+    );
+  }
+
+  if (!upstream.ok) {
+    return errorResponse(
+      "UPSTREAM_HTTP_ERROR",
+      `Backend returned HTTP ${upstream.status}.`,
+      upstream.status >= 500 ? 502 : upstream.status,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = await upstream.json();
+  } catch {
+    return errorResponse("INVALID_JSON", "Backend returned invalid JSON.", 502);
+  }
+
+  if (options?.validate && !options.validate(parsed)) {
+    return errorResponse(
+      "INVALID_SCHEMA",
+      "Backend telemetry payload does not match the expected contract.",
+      502,
+    );
+  }
+
+  return Response.json(parsed, {
+    status: 200,
+    headers: NO_STORE_HEADERS,
+  });
 }
 
 export async function proxyBackendCsv(
@@ -106,32 +219,41 @@ export async function proxyBackendCsv(
   filename: string,
   search?: string,
 ): Promise<Response> {
+  let origin: URL;
   try {
-    const origin = resolveBackendOrigin();
-    const target = new URL(path, origin);
-    if (search) {
-      target.search = search;
+    origin = resolveBackendOrigin();
+  } catch (err) {
+    if (err instanceof ProxyConfigError) {
+      return errorResponse(err.code, err.message, 503);
     }
+    return errorResponse("INVALID_CONFIG", "Invalid backend configuration.", 503);
+  }
 
-    const headers: Record<string, string> = {};
-    const apiKey = (process.env.BACKEND_API_KEY || "").trim();
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-    }
+  const target = new URL(path, origin);
+  if (search) {
+    target.search = search;
+  }
 
+  const headers: Record<string, string> = {};
+  const apiKey = (process.env.BACKEND_API_KEY || "").trim();
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  try {
     const upstream = await fetch(target.href, {
       method: "GET",
       headers,
       cache: "no-store",
-      redirect: target.protocol === "https:" ? "follow" : "error",
+      redirect: "error",
       signal: AbortSignal.timeout(Math.max(resolveTimeoutMs(), 15000)),
     });
 
+    if (upstream.status === 401 || upstream.status === 403) {
+      return errorResponse("UPSTREAM_UNAUTHORIZED", "Export authentication failed.", upstream.status);
+    }
     if (!upstream.ok) {
-      return Response.json(
-        { detail: `CSV export failed with HTTP ${upstream.status}` },
-        { status: upstream.status, headers: NO_STORE_HEADERS },
-      );
+      return errorResponse("UPSTREAM_HTTP_ERROR", `CSV export failed with HTTP ${upstream.status}.`, 502);
     }
 
     const csvText = await upstream.text();
@@ -144,11 +266,13 @@ export async function proxyBackendCsv(
       },
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unknown CSV proxy error";
-    console.error(`[backend-proxy] CSV ${path} failed:`, message);
-    return Response.json(
-      { detail: "CSV export unavailable", error: message },
-      { status: 503, headers: NO_STORE_HEADERS },
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError");
+    return errorResponse(
+      isTimeout ? "TIMEOUT" : "UPSTREAM_UNREACHABLE",
+      isTimeout ? "CSV export timed out." : "CSV export unavailable.",
+      503,
     );
   }
 }

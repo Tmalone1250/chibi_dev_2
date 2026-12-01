@@ -1,0 +1,358 @@
+/**
+ * Pure presentation adapter converting reconstructed /api/telemetry payloads
+ * into the CHIBI Workstation view model without fabricating missing fields.
+ */
+
+import type {
+  ClosedTrade,
+  DecisionLogEntry,
+  LiveJupiterPnl,
+  TelemetryPayload,
+  WatchlistSlot,
+} from "./types";
+
+export interface WorkstationPosition {
+  id: string;
+  idCollision: boolean;
+  slot: string;
+  laneLabel: "Chart" | "Whale";
+  strategy: string;
+  mint: string;
+  symbol: string;
+  pairAddress: string | null;
+  dexId: string | null;
+  entrySol: number | null;
+  remainingBasisSol: number | null;
+  markedValueSol: number | null;
+  peakValueSol: number | null;
+  markedPnlSol: number | null;
+  markedPnlPct: number | null;
+  partialTpTaken: boolean;
+  realizedPartialPnlSol: number | null;
+  breakevenArmed: boolean;
+  trailArmed: boolean;
+  watchingReentry: boolean;
+  watchStartedAt: string | null;
+  lastLiquidityUsd: number | null;
+  last5mBuyRatio: number | null;
+  last5mSellRatio: number | null;
+  triggeringWallets: string[];
+}
+
+export interface WorkstationCandidate {
+  mint: string;
+  symbol: string;
+  pairAddress: string | null;
+  discoverySource: string;
+  marketCapUsd: number | null;
+  liquidityUsd: number | null;
+  status: string;
+  safetyPassed: boolean;
+  timeInSlotMinutes: number;
+  lastEvaluatedAt: string | null;
+  setupType: string;
+  scalperEligible: boolean;
+  action: string | null;
+  actionConfidence: number | null;
+  approved: boolean;
+  rationale: string | null;
+  vampStrikes: number;
+  leg2Score: number | null;
+}
+
+export interface WorkstationDecisionItem {
+  id: string;
+  timestamp: string;
+  symbol: string;
+  mint: string;
+  phase: string;
+  action: string;
+  confidence: number | null;
+  rationale: string;
+  kind: "ai_decision" | "gate_or_error";
+}
+
+export interface WorkstationPerformanceSummary {
+  totalTrades: number;
+  knownTrades: number;
+  unknownTrades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number | null;
+  netPnlSol: number | null;
+  scopeLabel: string;
+}
+
+export interface WorkstationViewModel {
+  executionMode: string;
+  focusState: string;
+  huntingLane: string;
+  snapshotUpdatedAt: string;
+  cashSol: number;
+  exposureSol: number | null;
+  indicativeMarkEquitySol: number | null;
+  equityCoverageNote: string;
+  dailyPnlSol: number;
+  dailyMaxLossHit: boolean;
+  chartOpenCount: number;
+  whaleOpenCount: number;
+  maxChartPositions: number;
+  maxWhalePositions: number;
+  positions: WorkstationPosition[];
+  candidates: WorkstationCandidate[];
+  decisions: WorkstationDecisionItem[];
+  latestRationale: string;
+  closedTrades: ClosedTrade[];
+  performance: WorkstationPerformanceSummary;
+  activeCooldowns: Array<{ mint: string; expires_at: string; reason: string }>;
+  xDiscovery: TelemetryPayload["x_discovery"] | null;
+  whaleDiscovery: TelemetryPayload["whale_discovery"] | null;
+}
+
+function isPositiveFinite(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0;
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+function buildStablePositionId(raw: LiveJupiterPnl): string {
+  if (raw.lifecycle_id && raw.lifecycle_id.trim()) {
+    return raw.lifecycle_id.trim();
+  }
+  const slot = (raw.slot || "chart_slot").trim();
+  const mint = (raw.mint || "").trim();
+  const opened = (raw.opened_at || raw.watch_started_at || "active").trim();
+  return `${slot}:${mint}:${opened}`;
+}
+
+function collectUniqueRawPositions(payload: TelemetryPayload): LiveJupiterPnl[] {
+  const source: LiveJupiterPnl[] =
+    Array.isArray(payload.active_positions) && payload.active_positions.length > 0
+      ? payload.active_positions
+      : [
+          ...(Array.isArray(payload.chart_positions) ? payload.chart_positions : []),
+          ...(Array.isArray(payload.whale_positions) ? payload.whale_positions : []),
+        ];
+
+  // Deduplicate exact (slot, mint, opened_at) duplicates only; preserve distinct lifecycles
+  const seen = new Set<string>();
+  const unique: LiveJupiterPnl[] = [];
+  for (const row of source) {
+    if (!row || !row.mint) continue;
+    const key = buildStablePositionId(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(row);
+  }
+  return unique;
+}
+
+export function adaptTelemetryToWorkstation(payload: TelemetryPayload): WorkstationViewModel {
+  const rawPositions = collectUniqueRawPositions(payload);
+
+  const idCounts = new Map<string, number>();
+  for (const raw of rawPositions) {
+    const id = buildStablePositionId(raw);
+    idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+  }
+
+  const positions: WorkstationPosition[] = rawPositions.map((raw) => {
+    const id = buildStablePositionId(raw);
+    const isWhale = raw.slot === "whale_slot" || raw.strategy?.toUpperCase() === "WHALE_SCALP";
+    const entrySol = isPositiveFinite(raw.entry_sol) ? raw.entry_sol : null;
+    const remBasis = isPositiveFinite(raw.remaining_cost_basis_sol)
+      ? raw.remaining_cost_basis_sol
+      : entrySol;
+    // Backend initializes current_sol_value to 0.0 when unavailable; treat <= 0 as unavailable mark
+    const markedValueSol = isPositiveFinite(raw.current_sol_value) ? raw.current_sol_value : null;
+    const peakValueSol = isPositiveFinite(raw.peak_sol_value) ? raw.peak_sol_value : null;
+
+    let markedPnlSol: number | null = null;
+    let markedPnlPct: number | null = null;
+    if (markedValueSol !== null && remBasis !== null && remBasis > 0) {
+      markedPnlSol = isFiniteNum(raw.pnl_sol) ? raw.pnl_sol : markedValueSol - remBasis;
+      markedPnlPct = isFiniteNum(raw.pnl_pct) ? raw.pnl_pct : ((markedValueSol - remBasis) / remBasis) * 100;
+    }
+
+    return {
+      id,
+      idCollision: (idCounts.get(id) ?? 0) > 1,
+      slot: raw.slot || "chart_slot",
+      laneLabel: isWhale ? "Whale" : "Chart",
+      strategy: raw.strategy || (isWhale ? "WHALE_SCALP" : "SCALPER"),
+      mint: raw.mint,
+      symbol: raw.symbol || "UNKNOWN",
+      pairAddress: raw.pair_address || null,
+      dexId: raw.dex_id || null,
+      entrySol,
+      remainingBasisSol: remBasis,
+      markedValueSol,
+      peakValueSol,
+      markedPnlSol,
+      markedPnlPct,
+      partialTpTaken: Boolean(raw.partial_tp_taken),
+      realizedPartialPnlSol: isFiniteNum(raw.realized_partial_pnl_sol)
+        ? raw.realized_partial_pnl_sol
+        : null,
+      breakevenArmed: Boolean(raw.breakeven_armed),
+      trailArmed: Boolean(raw.trail_armed),
+      watchingReentry: Boolean(raw.watch_started_at),
+      watchStartedAt: raw.watch_started_at || null,
+      lastLiquidityUsd: isPositiveFinite(raw.last_liquidity_usd) ? raw.last_liquidity_usd : null,
+      last5mBuyRatio: isFiniteNum(raw.last_5m_buy_ratio) ? raw.last_5m_buy_ratio : null,
+      last5mSellRatio: isFiniteNum(raw.last_5m_sell_ratio) ? raw.last_5m_sell_ratio : null,
+      triggeringWallets: Array.isArray(raw.triggering_wallets) ? raw.triggering_wallets : [],
+    };
+  });
+
+  const openHoldingPositions = positions.filter((p) => !p.watchingReentry);
+  const chartOpenCount = openHoldingPositions.filter((p) => p.laneLabel === "Chart").length;
+  const whaleOpenCount = openHoldingPositions.filter((p) => p.laneLabel === "Whale").length;
+
+  // Exposure: remaining invested basis of unique open positions, only when complete
+  let exposureSol: number | null = 0;
+  for (const pos of openHoldingPositions) {
+    if (pos.remainingBasisSol === null) {
+      exposureSol = null;
+      break;
+    }
+    exposureSol += pos.remainingBasisSol;
+  }
+
+  // Indicative mark equity: cash + marked values of open positions (never labeled as executable net quote)
+  const cashSol = payload.sol_balance;
+  let indicativeMarkEquitySol: number | null = cashSol;
+  let equityCoverageNote = "Cash only (0 open)";
+  if (openHoldingPositions.length > 0) {
+    let validMarks = 0;
+    let markSum = 0;
+    for (const pos of openHoldingPositions) {
+      if (pos.markedValueSol !== null) {
+        validMarks += 1;
+        markSum += pos.markedValueSol;
+      }
+    }
+    if (validMarks === openHoldingPositions.length) {
+      indicativeMarkEquitySol = cashSol + markSum;
+      equityCoverageNote = `Indicative mark (${validMarks}/${openHoldingPositions.length} open; excludes exit fees)`;
+    } else {
+      indicativeMarkEquitySol = null;
+      equityCoverageNote = `Unavailable (${validMarks}/${openHoldingPositions.length} marked)`;
+    }
+  }
+
+  const candidates: WorkstationCandidate[] = (payload.active_watchlist ?? []).map((w: WatchlistSlot) => ({
+    mint: w.mint,
+    symbol: w.symbol || "UNKNOWN",
+    pairAddress: w.pair_address || null,
+    discoverySource: w.discovery_source || "UNKNOWN",
+    marketCapUsd: isPositiveFinite(w.market_cap_usd) ? w.market_cap_usd : null,
+    liquidityUsd: isPositiveFinite(w.liquidity_usd) ? w.liquidity_usd : null,
+    status: w.status || "UNKNOWN",
+    safetyPassed: Boolean(w.safety_passed),
+    timeInSlotMinutes: isFiniteNum(w.time_in_slot_minutes) ? w.time_in_slot_minutes : 0,
+    lastEvaluatedAt: w.last_evaluated_at || null,
+    setupType: w.setup_type || "NONE",
+    scalperEligible: Boolean(w.scalper_eligible),
+    action: w.scores?.action ?? null,
+    actionConfidence: isFiniteNum(w.scores?.action_confidence) ? w.scores!.action_confidence! : null,
+    approved: Boolean(w.scores?.approved),
+    rationale: w.scores?.rationale ?? null,
+    vampStrikes: isFiniteNum(w.vamp_strikes) ? w.vamp_strikes : 0,
+    leg2Score: isFiniteNum(w.leg2_score) ? w.leg2_score : null,
+  }));
+
+  const decisions: WorkstationDecisionItem[] = (payload.decision_1_rationales ?? []).map(
+    (d: DecisionLogEntry, idx: number) => {
+      const rat = d.rationale || "";
+      const isGateOrErr =
+        rat.startsWith("Decision API error") ||
+        d.phase?.toUpperCase().includes("SAFETY") ||
+        d.phase?.toUpperCase().includes("GATE");
+      return {
+        id: `${d.timestamp}:${d.mint}:${idx}`,
+        timestamp: d.timestamp,
+        symbol: d.symbol || "UNKNOWN",
+        mint: d.mint,
+        phase: d.phase || "ENTRY",
+        action: d.action || "UNKNOWN",
+        confidence: isFiniteNum(d.confidence) ? d.confidence : null,
+        rationale: rat,
+        kind: isGateOrErr ? "gate_or_error" : "ai_decision",
+      };
+    },
+  );
+
+  const closedTrades = Array.isArray(payload.recent_trades) ? payload.recent_trades : [];
+  const rawSummary = payload.closed_trades_summary;
+  const knownFromList = closedTrades.filter((t) => t.net_pnl_known && isFiniteNum(t.pnl_sol));
+  const totalTrades = rawSummary?.total_trades ?? closedTrades.length;
+  const knownTrades = rawSummary?.known_trades ?? knownFromList.length;
+  const unknownTrades = rawSummary?.unknown_trades ?? Math.max(0, totalTrades - knownTrades);
+  const wins = rawSummary?.wins ?? knownFromList.filter((t) => (t.pnl_sol ?? 0) > 0).length;
+  const losses = rawSummary?.losses ?? knownFromList.filter((t) => (t.pnl_sol ?? 0) <= 0).length;
+  const winRatePct =
+    knownTrades > 0
+      ? rawSummary?.win_rate_pct ?? Math.round((wins / knownTrades) * 10000) / 100
+      : null;
+  const netPnlSol =
+    knownTrades > 0
+      ? rawSummary?.net_pnl_sol ??
+        knownFromList.reduce((acc, t) => acc + (t.pnl_sol ?? 0), 0)
+      : null;
+
+  return {
+    executionMode: payload.execution_mode,
+    focusState: payload.focus_state,
+    huntingLane: payload.hunting_lane || "—",
+    snapshotUpdatedAt: payload.updated_at,
+    cashSol,
+    exposureSol,
+    indicativeMarkEquitySol,
+    equityCoverageNote,
+    dailyPnlSol: payload.daily_pnl_sol,
+    dailyMaxLossHit: Boolean(payload.daily_max_loss_hit),
+    chartOpenCount,
+    whaleOpenCount,
+    maxChartPositions: payload.max_chart_positions ?? 3,
+    maxWhalePositions: payload.max_whale_positions ?? 3,
+    positions,
+    candidates,
+    decisions,
+    latestRationale: payload.latest_decision_1_rationale || "",
+    closedTrades,
+    performance: {
+      totalTrades,
+      knownTrades,
+      unknownTrades,
+      wins,
+      losses,
+      winRatePct,
+      netPnlSol,
+      scopeLabel:
+        totalTrades > closedTrades.length
+          ? `Showing ${closedTrades.length} most recent of ${totalTrades} DB lifecycles`
+          : `All ${totalTrades} recorded DB lifecycles`,
+    },
+    activeCooldowns: Array.isArray(payload.active_cooldowns) ? payload.active_cooldowns : [],
+    xDiscovery: payload.x_discovery ?? null,
+    whaleDiscovery: payload.whale_discovery ?? null,
+  };
+}
+
+/**
+ * Keep active trade selection stable across polling ticks.
+ * Preserves current selectedId if still present; otherwise selects the first position (or null if empty).
+ */
+export function selectStablePositionId(
+  positions: WorkstationPosition[],
+  previousId: string | null,
+): string | null {
+  if (positions.length === 0) return null;
+  if (previousId && positions.some((p) => p.id === previousId)) {
+    return previousId;
+  }
+  return positions[0].id;
+}

@@ -1,8 +1,8 @@
-export type FocusState = "SCANNING" | "IN_POSITION" | "WATCHING_REENTRY";
+export type FocusState = "SCANNING" | "IN_POSITION" | "WATCHING_REENTRY" | string;
 
 export interface BreakoutTelemetry {
   score: number;
-  state: "IGNITION" | "COILING" | "FORMING" | "EXTENDED";
+  state: "IGNITION" | "COILING" | "FORMING" | "EXTENDED" | string;
   timeframe: string;
   vol_ratio: number;
   coil_range_pct: number | null;
@@ -14,7 +14,11 @@ export interface BreakoutTelemetry {
 }
 
 export interface LiveJupiterPnl {
-  slot: "chart_slot" | "whale_slot";
+  lifecycle_id?: string | null;
+  opened_at?: string | null;
+  pair_address?: string | null;
+  dex_id?: string | null;
+  slot: "chart_slot" | "whale_slot" | string;
   mint: string;
   symbol: string;
   strategy: string;
@@ -58,7 +62,7 @@ export interface WatchlistSlot {
   jup_organic_score: number | null;
   x_mentions: number;
   whale_buys: number;
-  status: "APPROVED" | "READY" | "SOAKING" | "BLOCKED";
+  status: "APPROVED" | "READY" | "SOAKING" | "BLOCKED" | string;
   time_in_slot_seconds: number;
   time_in_slot_minutes: number;
   last_evaluated_at: string | null;
@@ -69,8 +73,20 @@ export interface WatchlistSlot {
     action?: string;
     action_confidence?: number;
     approved?: boolean;
+    rationale?: string;
   } | null;
   breakout_telemetry: BreakoutTelemetry | null;
+}
+
+export interface DecisionLogEntry {
+  timestamp: string;
+  mint: string;
+  symbol: string;
+  phase: string;
+  action: string;
+  confidence: number | null;
+  scores?: Record<string, unknown>;
+  rationale: string;
 }
 
 export interface WhaleSignal {
@@ -145,7 +161,7 @@ export interface WhaleDiscovery {
 }
 
 export interface ClosedTrade {
-  id: number;
+  id: number | string;
   timestamp: string;
   opened_at: string;
   mode: string;
@@ -171,12 +187,13 @@ export interface ClosedTradesSummary {
   wins: number;
   losses: number;
   win_rate_pct: number | null;
+  win_rate_basis?: string;
   net_pnl_sol: number | null;
 }
 
 export interface TelemetryPayload {
   focus_state: FocusState;
-  execution_mode: "paper" | "live";
+  execution_mode: "paper" | "live" | string;
   hunting_lane: string;
   active_mint: string | null;
   active_symbol: string | null;
@@ -186,23 +203,29 @@ export interface TelemetryPayload {
   max_chart_positions: number;
   max_whale_positions: number;
   active_watchlist: WatchlistSlot[];
-  x_discovery: {
+  x_discovery?: {
     enabled: boolean;
     tweets_today: number;
     daily_cap: number;
     active_signal_mints: number;
     last_poll_utc: string | null;
   };
-  whale_discovery: WhaleDiscovery;
+  whale_discovery?: WhaleDiscovery;
   live_jupiter_pnl: LiveJupiterPnl | null;
   sol_balance: number;
   daily_pnl_sol: number;
   daily_max_loss_hit: boolean;
   latest_decision_1_rationale: string;
+  decision_1_rationales?: DecisionLogEntry[];
   recent_trades: ClosedTrade[];
-  closed_trades_summary: ClosedTradesSummary;
+  closed_trades_summary?: ClosedTradesSummary;
   active_cooldowns: Array<{ mint: string; expires_at: string; reason: string }>;
   updated_at: string;
+}
+
+export interface TelemetryErrorPayload {
+  detail?: string;
+  code?: string;
 }
 
 export interface InsiderScanCandidate {

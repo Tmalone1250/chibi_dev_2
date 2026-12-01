@@ -1,93 +1,148 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivePositionHero } from "@/components/ActivePositionHero";
-import { FocusStateHeader } from "@/components/FocusStateHeader";
-import { RecentTradesTable } from "@/components/RecentTradesTable";
-import { WatchlistTable } from "@/components/WatchlistTable";
-import { WhaleListCard } from "@/components/WhaleListCard";
-import { TelemetryPayload } from "@/lib/types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ActiveTradesTable } from "@/components/ActiveTradesTable";
+import { CandidateAndDecisionsRow } from "@/components/CandidateAndDecisionsRow";
+import { ClosedLifecyclesTable } from "@/components/ClosedLifecyclesTable";
+import { SelectedPositionPanel } from "@/components/SelectedPositionPanel";
+import {
+  type ConnectionState,
+  WorkstationHeader,
+} from "@/components/WorkstationHeader";
+import { TelemetryErrorPayload, TelemetryPayload } from "@/lib/types";
+import {
+  adaptTelemetryToWorkstation,
+  selectStablePositionId,
+} from "@/lib/workstation-adapter";
 
-const POLL_INTERVAL_MS = 3000;
+const BASE_POLL_MS = 3000;
+const FAILURE_BACKOFF_MS = [5000, 10000, 15000];
 
 export function DashboardClient() {
-  const [telemetry, setTelemetry] = useState<TelemetryPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [lastFetchedAt, setLastFetchedAt] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const [payload, setPayload] = useState<TelemetryPayload | null>(null);
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [lastPollAt, setLastPollAt] = useState<Date | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const fetchTelemetry = useCallback(async () => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    try {
-      const res = await fetch("/api/telemetry", {
-        method: "GET",
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.detail || `HTTP ${res.status}`);
-      }
-      const data: TelemetryPayload = await res.json();
-      setTelemetry(data);
-      setError(null);
-      setLastFetchedAt(
-        new Date().toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        }),
-      );
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") return;
-      setError(err instanceof Error ? err.message : "Network error");
-    }
-  }, []);
+  const hasSnapshotRef = useRef(false);
+  const failureCountRef = useRef(0);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const loop = async () => {
-      if (!active) return;
-      await fetchTelemetry();
-      if (active) {
-        timer = setTimeout(loop, POLL_INTERVAL_MS);
+    async function poll() {
+      let nextDelay = BASE_POLL_MS;
+      try {
+        const res = await fetch("/api/telemetry", {
+          method: "GET",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const errBody: TelemetryErrorPayload = await res.json().catch(() => ({}));
+          const detail = errBody.detail || `Telemetry returned HTTP ${res.status}.`;
+          const code = errBody.code || `HTTP_${res.status}`;
+          throw Object.assign(new Error(detail), { code });
+        }
+
+        const data: TelemetryPayload = await res.json();
+        if (controller.signal.aborted) return;
+
+        const adapted = adaptTelemetryToWorkstation(data);
+        hasSnapshotRef.current = true;
+        failureCountRef.current = 0;
+
+        setPayload(data);
+        setSelectedId((prev) => selectStablePositionId(adapted.positions, prev));
+        setConnection("connected");
+        setErrorDetail(null);
+        setErrorCode(null);
+        setLastPollAt(new Date());
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const failIdx = Math.min(failureCountRef.current, FAILURE_BACKOFF_MS.length - 1);
+        nextDelay = FAILURE_BACKOFF_MS[failIdx];
+        failureCountRef.current += 1;
+
+        const detail = err instanceof Error ? err.message : "Network error while fetching telemetry.";
+        const code =
+          err && typeof err === "object" && "code" in err && typeof err.code === "string"
+            ? err.code
+            : "NETWORK_ERROR";
+
+        setErrorDetail(detail);
+        setErrorCode(code);
+        setConnection(hasSnapshotRef.current ? "stale" : "unavailable");
+      } finally {
+        if (!controller.signal.aborted) {
+          timer = setTimeout(poll, nextDelay);
+        }
       }
-    };
-    loop();
+    }
+
+    void poll();
 
     return () => {
-      active = false;
+      controller.abort();
       if (timer) clearTimeout(timer);
-      abortRef.current?.abort();
     };
-  }, [fetchTelemetry]);
+  }, []);
+
+  const vm = useMemo(
+    () => (payload ? adaptTelemetryToWorkstation(payload) : null),
+    [payload],
+  );
+
+  const selectedPosition = useMemo(() => {
+    if (!vm || vm.positions.length === 0) return null;
+    return vm.positions.find((p) => p.id === selectedId) ?? vm.positions[0];
+  }, [vm, selectedId]);
+
+  const isStale = connection === "stale";
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-7xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
-      <FocusStateHeader
-        telemetry={telemetry}
-        error={error}
-        lastFetchedAt={lastFetchedAt}
+    <main className="mx-auto flex min-h-screen min-w-0 max-w-7xl flex-col gap-4 overflow-x-clip px-4 py-5 text-slate-200 sm:px-6">
+      <WorkstationHeader
+        vm={vm}
+        connection={connection}
+        errorDetail={errorDetail}
+        errorCode={errorCode}
+        lastPollAt={lastPollAt}
       />
 
-      <ActivePositionHero telemetry={telemetry} />
+      {vm ? (
+        <>
+          <SelectedPositionPanel position={selectedPosition} vm={vm} stale={isStale} />
 
-      <WatchlistTable slots={telemetry?.active_watchlist ?? []} />
+          <ActiveTradesTable
+            positions={vm.positions}
+            selectedId={selectedPosition?.id ?? null}
+            onSelect={setSelectedId}
+            stale={isStale}
+          />
 
-      <WhaleListCard
-        whale={telemetry?.whale_discovery}
-        onSynced={fetchTelemetry}
-      />
+          <CandidateAndDecisionsRow
+            candidates={vm.candidates}
+            decisions={vm.decisions}
+            stale={isStale}
+          />
 
-      <RecentTradesTable
-        trades={telemetry?.recent_trades ?? []}
-        summary={telemetry?.closed_trades_summary}
-      />
+          <ClosedLifecyclesTable
+            trades={vm.closedTrades}
+            performance={vm.performance}
+            stale={isStale}
+          />
+        </>
+      ) : (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-xs text-slate-400">
+          {connection === "connecting"
+            ? "Connecting to CHIBI telemetry..."
+            : "Waiting for CHIBI telemetry service to respond."}
+        </section>
+      )}
     </main>
   );
 }
