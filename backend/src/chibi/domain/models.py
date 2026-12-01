@@ -92,6 +92,8 @@ class AlphaDecision(BaseModel):
     action_confidence: float = 0.0
     rationale: str = ""
     approved: bool = False
+    entry_eligible: bool = False
+    entry_reason: str = ""
     from_narrative_cache: bool = False
     setup_type: str = "NONE"
     leg2_score: float = 0.0

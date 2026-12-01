@@ -92,6 +92,22 @@ OUTCOME_COLUMNS: list[str] = [
     "finalized",
 ]
 
+DECISION_LOG_COLUMNS: list[str] = [
+    "timestamp",
+    "mint",
+    "symbol",
+    "phase",
+    "action",
+    "confidence",
+    "narrative_strength",
+    "momentum_quality",
+    "is_copycat_vamp",
+    "approved",
+    "setup_type",
+    "leg2_score",
+    "rationale",
+]
+
 _DISCOVERY_SOURCE_PRIORITY = {
     "WHALE": 5,
     "X": 4,
@@ -126,6 +142,31 @@ def render_outcomes_csv(rows: list[dict[str, Any]]) -> str:
     writer.writerow(OUTCOME_COLUMNS)
     for row in rows:
         writer.writerow(["" if row.get(col) is None else row.get(col) for col in OUTCOME_COLUMNS])
+    return buf.getvalue()
+
+
+def render_decisions_csv(rows: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(DECISION_LOG_COLUMNS)
+    for row in rows:
+        scores = row.get("scores") or {}
+        flat = {
+            "timestamp": row.get("timestamp"),
+            "mint": row.get("mint"),
+            "symbol": row.get("symbol"),
+            "phase": row.get("phase"),
+            "action": row.get("action"),
+            "confidence": row.get("confidence"),
+            "narrative_strength": scores.get("narrative_strength"),
+            "momentum_quality": scores.get("momentum_quality"),
+            "is_copycat_vamp": scores.get("is_copycat_vamp"),
+            "approved": scores.get("approved"),
+            "setup_type": scores.get("setup_type"),
+            "leg2_score": scores.get("leg2_score"),
+            "rationale": row.get("rationale"),
+        }
+        writer.writerow(["" if flat.get(col) is None else flat.get(col) for col in DECISION_LOG_COLUMNS])
     return buf.getvalue()
 
 
@@ -391,6 +432,36 @@ class RepositoriesMixin:
                 """
                 SELECT timestamp, mint, symbol, phase, action, confidence, scores_json, rationale
                 FROM decisions_log
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                [limit],
+            ).fetchall()
+            return [
+                {
+                    "timestamp": r[0],
+                    "mint": r[1],
+                    "symbol": r[2],
+                    "phase": r[3],
+                    "action": r[4],
+                    "confidence": r[5],
+                    "scores": json.loads(r[6]) if r[6] else {},
+                    "rationale": r[7],
+                }
+                for r in rows
+            ]
+
+    def get_latest_decisions_per_mint(self, limit: int = 25) -> list[dict[str, Any]]:
+        """Return only the latest decision row for each distinct mint, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT timestamp, mint, symbol, phase, action, confidence, scores_json, rationale
+                FROM (
+                    SELECT *, ROW_NUMBER() OVER (PARTITION BY mint ORDER BY id DESC) AS rn
+                    FROM decisions_log
+                )
+                WHERE rn = 1
                 ORDER BY id DESC
                 LIMIT ?
                 """,

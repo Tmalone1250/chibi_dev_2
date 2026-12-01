@@ -200,3 +200,44 @@ test("proxy rejects missing config in production and validates reconstructed tel
   assert.equal(isValidReconstructedTelemetry({ detail: "nope" }), false);
   assert.equal(isValidReconstructedTelemetry(null), false);
 });
+
+test("AI decisions feed deduplicates by mint and keeps latest metrics", () => {
+  const payload = makeBasePayload({
+    decision_1_rationales: [
+      {
+        timestamp: "2026-12-01T22:05:00+00:00",
+        mint: "MINT_DUP",
+        symbol: "OFFCUT",
+        phase: "ENTRY",
+        action: "BUY",
+        confidence: 0.78,
+        rationale: "[Cache] narr=2.0 vamp=0.49 live_mom=3.4",
+      },
+      {
+        timestamp: "2026-12-01T22:04:00+00:00",
+        mint: "MINT_DUP",
+        symbol: "OFFCUT",
+        phase: "ENTRY",
+        action: "WATCH",
+        confidence: 0.55,
+        rationale: "[Cache] narr=2.0 vamp=0.49 live_mom=1.9",
+      },
+      {
+        timestamp: "2026-12-01T22:03:00+00:00",
+        mint: "MINT_OTHER",
+        symbol: "JIMMY",
+        phase: "ENTRY",
+        action: "WATCH",
+        confidence: 0.55,
+        rationale: "[Cache] narr=2.2 vamp=0.67 live_mom=1.3",
+      },
+    ],
+  });
+
+  const vm = adaptTelemetryToWorkstation(payload);
+  assert.equal(vm.decisions.length, 2);
+  assert.equal(vm.decisions[0].mint, "MINT_DUP");
+  assert.equal(vm.decisions[0].action, "BUY");
+  assert.equal(vm.decisions[0].confidence, 0.78);
+  assert.equal(vm.decisions[1].mint, "MINT_OTHER");
+});

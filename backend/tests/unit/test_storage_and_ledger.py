@@ -22,10 +22,10 @@ VALID_POOL = "7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm"
 
 
 def test_config_defaults_port_8002_and_lanes() -> None:
-    cfg = AgentConfig()
+    cfg = AgentConfig(_env_file=None)
     assert cfg.TELEMETRY_PORT == 8002
     assert cfg.lane_bounds() == (100_000.0, 3_000_000.0, 1800.0)
-    cfg_grad = AgentConfig(HUNTING_LANE="graduations")
+    cfg_grad = AgentConfig(_env_file=None, HUNTING_LANE="graduations")
     assert cfg_grad.lane_bounds() == (50_000.0, 150_000.0, 0.0)
     assert "BREAKOUT_IGNITION" in cfg.enabled_chart_strategies()
 

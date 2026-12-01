@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 VALID_CHART_STRATEGIES: frozenset[str] = frozenset(
     {
+        "AI_DIRECTED_ENTRY",
         "BREAKOUT_IGNITION",
         "SWEEP_RECLAIM",
         "DISPLACEMENT_RETEST",
@@ -118,6 +119,14 @@ class AgentConfig(BaseSettings):
     MIN_NARRATIVE_SCORE: float = 2.5
     MIN_MOMENTUM_SCORE: float = 3.0
     MAX_VAMP_ENTRY: float = 0.55
+
+    # --- Paper-Only AI_DIRECTED_ENTRY Strategy ---
+    AI_DIRECTED_ENTRY_ENABLED: bool = False
+    AI_DIRECTED_MIN_CONFIDENCE: float = 0.70
+    AI_DIRECTED_MIN_NARRATIVE_SCORE: float = 2.0
+    AI_DIRECTED_MIN_MOMENTUM_SCORE: float = 2.5
+    AI_DIRECTED_MAX_VAMP_SCORE: float = 0.55
+    AI_DIRECTED_MIN_SOAK_SECONDS: float = 30.0
     MAX_TOP10_HOLDERS_PCT: float = 20.0
     MIN_LP_LOCKED_PCT: float = 95.0
     SAFETY_CACHE_TTL_SECONDS: Optional[float] = None
@@ -206,6 +215,14 @@ class AgentConfig(BaseSettings):
         raw = [s.strip().upper() for s in self.CHART_ENABLED_STRATEGIES.split(",") if s.strip()]
         valid = {s for s in raw if s in VALID_CHART_STRATEGIES}
         return valid or set(VALID_CHART_STRATEGIES)
+
+    def is_ai_directed_active(self) -> bool:
+        """AI_DIRECTED_ENTRY is strictly paper-only and requires explicit opt-in."""
+        return (
+            self.EXECUTION_MODE == "paper"
+            and self.AI_DIRECTED_ENTRY_ENABLED
+            and "AI_DIRECTED_ENTRY" in self.enabled_chart_strategies()
+        )
 
     def lane_bounds(self) -> tuple[float, float, float]:
         """Return (min_mc_usd, max_mc_usd, min_age_seconds) for the active hunting lane."""

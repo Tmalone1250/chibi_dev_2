@@ -94,17 +94,25 @@ def build_telemetry_router(
                 in_slot_sec = 0.0
             cand = entry.get("candidate") or {}
             scores = entry.get("latest_scores") or {}
-            scalper_ok = bool(entry.get("scalper_eligible", False))
+            entry_eligible = bool(scores.get("entry_eligible", entry.get("scalper_eligible", False)))
+            entry_reason = str(scores.get("entry_reason") or "")
+            min_soak_sec = (
+                cfg.AI_DIRECTED_MIN_SOAK_SECONDS
+                if cfg.is_ai_directed_active()
+                else cfg.MIN_WATCHLIST_SOAK_MINUTES * 60.0
+            )
             if scores.get("approved"):
                 slot_status = "APPROVED"
-            elif scores.get("action") == "BUY" and not scalper_ok:
-                slot_status = "BLOCKED"
-            elif not scalper_ok and (in_slot_sec / 60.0) < cfg.MIN_WATCHLIST_SOAK_MINUTES:
+            elif in_slot_sec < min_soak_sec:
                 slot_status = "SOAKING"
-            elif not scalper_ok:
-                slot_status = "BLOCKED"
-            else:
+                if not entry_reason:
+                    entry_reason = f"SOAKING ({int(in_slot_sec)}/{int(min_soak_sec)}s)"
+            elif entry_eligible:
                 slot_status = "READY"
+            else:
+                slot_status = "BLOCKED"
+                if not entry_reason:
+                    entry_reason = "AWAITING_EVALUATION" if not scores else "GATES_UNMET"
             sig = active_social.get(entry["mint"])
             wh = active_whales.get(entry["mint"])
             active_watchlist_payload.append(
@@ -123,7 +131,9 @@ def build_telemetry_router(
                     "vamp_strikes": int(entry.get("vamp_strikes") or 0),
                     "rsi_5m": entry.get("rsi_5m"),
                     "setup_type": entry.get("setup_type") or "NONE",
-                    "scalper_eligible": scalper_ok,
+                    "scalper_eligible": bool(entry.get("scalper_eligible", False)),
+                    "entry_eligible": entry_eligible,
+                    "entry_reason": entry_reason,
                     "dist_from_1h_high_pct": entry.get("dist_from_1h_high_pct"),
                     "discovery_source": entry.get("discovery_source") or "DEXSCREENER",
                     "jup_organic_score": entry.get("jup_organic_score"),
@@ -231,6 +241,8 @@ def build_telemetry_router(
             "focus_state": st["focus_state"],
             "execution_mode": cfg.EXECUTION_MODE,
             "hunting_lane": cfg.HUNTING_LANE,
+            "enabled_chart_strategies": sorted(cfg.enabled_chart_strategies()),
+            "ai_directed_entry_enabled": cfg.is_ai_directed_active(),
             "active_mint": primary_pos.get("mint") if primary_pos else None,
             "active_symbol": primary_pos.get("symbol") if primary_pos else None,
             "active_position": st.get("active_position"),
@@ -265,7 +277,7 @@ def build_telemetry_router(
             "daily_pnl_sol": round(daily_pnl, 6),
             "daily_max_loss_hit": daily_loss_hit,
             "latest_decision_1_rationale": st.get("last_decision_rationale") or "",
-            "decision_1_rationales": db.get_recent_decisions(limit=15),
+            "decision_1_rationales": db.get_latest_decisions_per_mint(limit=25),
             "recent_trades": recent_trades,
             "closed_trades_summary": closed_summary,
             "active_cooldowns": db.get_active_cooldowns(now=now_dt),

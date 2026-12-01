@@ -1,6 +1,8 @@
 "use client";
 
+import { Download } from "lucide-react";
 import {
+  formatHoldDuration,
   formatRelativeTime,
   formatShortTime,
   formatUsdCompact,
@@ -29,7 +31,7 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
 
   return (
     <div className={`grid grid-cols-1 gap-4 lg:grid-cols-5 ${stale ? "opacity-65" : ""}`}>
-      {/* Left 3/5: Candidate Pipeline / Discovery */}
+      {/* Left 3/5: AI-Directed Candidate Pipeline */}
       <section
         aria-label="Candidate pipeline"
         className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 lg:col-span-3"
@@ -49,14 +51,14 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
           aria-label="Candidate pipeline table"
           tabIndex={0}
         >
-          <table className="w-full min-w-[40rem] whitespace-nowrap text-left text-xs">
+          <table className="w-full min-w-[42rem] whitespace-nowrap text-left text-xs">
             <thead className="sticky top-0 z-10 border-b border-slate-800 bg-slate-950 text-[11px] text-slate-400">
               <tr>
                 <th scope="col" className="px-3 py-2.5 font-medium">Token / Source</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">MC / Liq</th>
-                <th scope="col" className="px-3 py-2.5 font-medium">Stage</th>
-                <th scope="col" className="px-3 py-2.5 font-medium">Tracked</th>
-                <th scope="col" className="px-3 py-2.5 font-medium">Model / Setup</th>
+                <th scope="col" className="px-3 py-2.5 font-medium">Safety / Tracked</th>
+                <th scope="col" className="px-3 py-2.5 font-medium">AI Recommendation</th>
+                <th scope="col" className="px-3 py-2.5 font-medium">Entry Decision &amp; Reason</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80 font-mono tabular-nums">
@@ -87,30 +89,24 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
                         {truncateAddress(c.mint)}
                       </div>
                     </td>
+
                     <td className="px-3 py-2.5 text-[11px] text-slate-300">
                       <div>MC {formatUsdCompact(c.marketCapUsd)}</div>
                       <div className="text-slate-500">Liq {formatUsdCompact(c.liquidityUsd)}</div>
                     </td>
-                    <td className="px-3 py-2.5">
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                          STATUS_STYLE[c.status] ?? "border-slate-700 bg-slate-800 text-slate-300"
-                        }`}
-                      >
-                        {c.status}
-                      </span>
-                      <div className="mt-0.5 text-[10px] text-slate-500">
+
+                    <td className="px-3 py-2.5 text-[11px]">
+                      <div className={c.safetyPassed ? "text-emerald-400" : "text-amber-300"}>
                         {c.safetyPassed ? "Safety OK" : "Unverified"}
                       </div>
-                    </td>
-                    <td className="px-3 py-2.5 text-[11px] text-slate-300">
-                      <div>{c.timeInSlotMinutes.toFixed(1)}m</div>
-                      <div className="text-[10px] text-slate-500">
-                        {c.lastEvaluatedAt ? formatShortTime(c.lastEvaluatedAt) : "Not eval"}
+                      <div className="text-[10px] text-slate-400">
+                        {formatHoldDuration(c.timeInSlotSeconds)}
+                        {c.lastEvaluatedAt ? ` · ${formatShortTime(c.lastEvaluatedAt)}` : ""}
                       </div>
                     </td>
+
                     <td className="px-3 py-2.5 text-[11px]">
-                      <div>
+                      <div className="flex items-center gap-1.5">
                         <span
                           className={
                             c.action === "BUY"
@@ -123,14 +119,29 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
                           {c.action ?? "Pending"}
                         </span>
                         {c.actionConfidence !== null && (
-                          <span className="ml-1 text-slate-500">
-                            ({Math.round(c.actionConfidence * 100)}%)
+                          <span className="text-slate-400">
+                            {Math.round(c.actionConfidence * 100)}%
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-slate-400">
-                        {c.setupType}
-                        {c.leg2Score !== null ? ` · L2 ${c.leg2Score.toFixed(0)}` : ""}
+                      <div className="text-[10px] text-slate-500">
+                        {c.entryEligible ? "Eligible" : "Not eligible"}
+                      </div>
+                    </td>
+
+                    <td className="px-3 py-2.5">
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                          STATUS_STYLE[c.status] ?? "border-slate-700 bg-slate-800 text-slate-300"
+                        }`}
+                      >
+                        {c.status}
+                      </span>
+                      <div
+                        className="mt-0.5 max-w-52 truncate text-[10px] text-slate-400"
+                        title={c.entryReason}
+                      >
+                        {c.entryReason}
                       </div>
                     </td>
                   </tr>
@@ -141,18 +152,33 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
         </div>
       </section>
 
-      {/* Right 2/5: AI Decisions & Event Feed */}
+      {/* Right 2/5: AI Decisions & Execution Outcomes Feed */}
       <section
         aria-label="AI decisions feed"
         className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 lg:col-span-2"
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            AI Decisions Feed
-          </h2>
-          <span className="font-mono text-[11px] text-slate-500">
-            {latestDecisionTs ? `Last event ${formatRelativeTime(latestDecisionTs)}` : "No events"}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              AI Decisions Feed
+            </h2>
+            <span className="font-mono text-[11px] text-slate-500">
+              {decisions.length} unique
+            </span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="font-mono text-[11px] text-slate-500">
+              {latestDecisionTs ? `Last ${formatRelativeTime(latestDecisionTs)}` : "No events"}
+            </span>
+            <a
+              href="/api/export/decisions"
+              download="chibi_decisions.csv"
+              data-testid="download-decisions-csv"
+              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
+            >
+              <Download className="h-3 w-3" /> CSV
+            </a>
+          </div>
         </div>
 
         <div className="max-h-80 divide-y divide-slate-800/80 overflow-y-auto px-4">
@@ -162,24 +188,35 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
             decisions.map((item) => (
               <article key={item.id} className="py-2.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-semibold text-slate-100">${item.symbol}</span>
+                    {/* AI Recommendation badge */}
                     <span
                       className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
                         item.kind === "gate_or_error"
                           ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
                           : item.action === "BUY"
-                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
                             : item.action === "REJECT"
                               ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
                               : "border-slate-700 bg-slate-800 text-slate-300"
                       }`}
                     >
-                      {item.kind === "gate_or_error" ? "GATE/ERR" : item.action}
+                      AI: {item.kind === "gate_or_error" ? "GATE/ERR" : item.action}
+                      {item.confidence !== null && item.kind === "ai_decision"
+                        ? ` ${Math.round(item.confidence * 100)}%`
+                        : ""}
                     </span>
-                    {item.confidence !== null && item.kind === "ai_decision" && (
-                      <span className="text-slate-400">
-                        {Math.round(item.confidence * 100)}%
+                    {/* Final Execution Decision badge (distinct from AI recommendation) */}
+                    {item.approved !== null && (
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                          item.approved
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            : "border-slate-700/80 bg-slate-950 text-slate-400"
+                        }`}
+                      >
+                        {item.approved ? "APPROVED" : "DENIED"}
                       </span>
                     )}
                   </div>
@@ -187,8 +224,13 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
                     {formatShortTime(item.timestamp)}
                   </span>
                 </div>
+                {item.entryReason && (
+                  <p className="mt-0.5 font-mono text-[10px] text-slate-300">
+                    Decision: {item.entryReason}
+                  </p>
+                )}
                 {item.rationale && (
-                  <p className="mt-1 break-words font-mono text-[11px] text-slate-400">
+                  <p className="mt-0.5 break-words font-mono text-[11px] text-slate-500">
                     {item.rationale}
                   </p>
                 )}

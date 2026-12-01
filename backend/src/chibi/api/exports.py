@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query, Response
 from chibi.storage.database import AgentDatabase
 from chibi.storage.repositories import (
     render_actions_csv,
+    render_decisions_csv,
     render_outcomes_csv,
     resolve_export_action_filter,
 )
@@ -43,6 +44,18 @@ def build_exports_router(db: AgentDatabase) -> APIRouter:
             content=csv_body,
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="candidate_outcomes.csv"'},
+        )
+
+    @router.get("/api/export/decisions.csv")
+    def export_decisions_csv(
+        limit: int = Query(default=5000, ge=1, le=20000),
+    ) -> Response:
+        rows = db.get_recent_decisions(limit=limit)
+        csv_body = render_decisions_csv(rows)
+        return Response(
+            content=csv_body,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="chibi_decisions.csv"'},
         )
 
     return router

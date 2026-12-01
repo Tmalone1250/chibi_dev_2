@@ -48,7 +48,7 @@ def _make_ignition_candles() -> list[Candle]:
 
 
 def test_breakout_ignition_and_scalper_entry() -> None:
-    cfg = AgentConfig()
+    cfg = AgentConfig(_env_file=None, MIN_WATCHLIST_SOAK_MINUTES=3.0)
     candles = _make_ignition_candles()
     bt = evaluate_breakout_ignition(candles, timeframe="5m", buys_5m=30, sells_5m=8, buys_1h=120, config=cfg)
     assert bt is not None

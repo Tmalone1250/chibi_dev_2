@@ -198,6 +198,14 @@ export function SelectedPositionPanel({ position, vm, stale }: Props) {
 
         <dl className="mt-3 space-y-2 font-mono text-[11px]">
           <div className="flex items-center justify-between gap-2">
+            <dt className="font-sans text-slate-400">Entry Strategy</dt>
+            <dd className="text-sky-300">
+              {vm.aiDirectedEntryEnabled
+                ? "AI_DIRECTED_ENTRY (paper)"
+                : vm.enabledChartStrategies.join(", ") || "—"}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
             <dt className="font-sans text-slate-400">Entry Gate</dt>
             <dd className={vm.dailyMaxLossHit ? "font-semibold text-amber-300" : "text-emerald-400"}>
               {vm.dailyMaxLossHit ? "HALTED (Daily Loss Limit)" : "OPEN"}
@@ -220,9 +228,25 @@ export function SelectedPositionPanel({ position, vm, stale }: Props) {
         {/* Collapsible Secondary Diagnostics */}
         <details className="mt-3 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-[11px]">
           <summary className="cursor-pointer select-none font-medium text-slate-300 hover:text-sky-300">
-            Feature telemetry &amp; cooldowns
+            Diagnostics, context indicators &amp; cooldowns
           </summary>
           <div className="mt-2 space-y-2 border-t border-slate-800 pt-2 font-mono text-slate-400">
+            {vm.candidates.length > 0 && (
+              <div className="space-y-1 border-b border-slate-800/80 pb-2">
+                <div className="font-sans text-[10px] uppercase tracking-wider text-slate-500">
+                  Legacy Context (Non-Gating)
+                </div>
+                {vm.candidates.map((c) => (
+                  <div key={c.mint} className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="text-slate-300">${c.symbol}</span>
+                    <span className="text-slate-500">
+                      setup:{c.legacySetupType} · L2:{c.legacyLeg2Score?.toFixed(0) ?? "—"} · BT:
+                      {c.legacyBreakoutScore ?? "—"}/{c.legacyBreakoutState ?? "—"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             <div>
               Whale webhook:{" "}
               <span className="text-slate-200">

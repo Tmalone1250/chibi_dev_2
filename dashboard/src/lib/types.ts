@@ -57,6 +57,8 @@ export interface WatchlistSlot {
   rsi_5m: number | null;
   setup_type: string;
   scalper_eligible: boolean;
+  entry_eligible?: boolean;
+  entry_reason?: string;
   dist_from_1h_high_pct: number | null;
   discovery_source: string;
   jup_organic_score: number | null;
@@ -73,6 +75,8 @@ export interface WatchlistSlot {
     action?: string;
     action_confidence?: number;
     approved?: boolean;
+    entry_eligible?: boolean;
+    entry_reason?: string;
     rationale?: string;
   } | null;
   breakout_telemetry: BreakoutTelemetry | null;
@@ -195,6 +199,8 @@ export interface TelemetryPayload {
   focus_state: FocusState;
   execution_mode: "paper" | "live" | string;
   hunting_lane: string;
+  enabled_chart_strategies?: string[];
+  ai_directed_entry_enabled?: boolean;
   active_mint: string | null;
   active_symbol: string | null;
   chart_positions: LiveJupiterPnl[];

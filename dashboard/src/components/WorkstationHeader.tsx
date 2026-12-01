@@ -39,75 +39,117 @@ export function WorkstationHeader({
 
   return (
     <header className="space-y-3">
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3">
-        <div className="flex min-w-0 items-center gap-3">
+      {/* Slim Top Navigation / Status Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/90 px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <img
             src="/chibi_agent.png"
-            alt="CHIBI"
-            className="h-9 w-9 shrink-0 rounded-lg border border-slate-700 bg-slate-950 object-cover"
+            alt="CHIBI logo"
+            width={28}
+            height={28}
+            style={{ width: 28, height: 28 }}
+            className="h-7 w-7 shrink-0 rounded-full border border-sky-400/40 bg-slate-900 object-cover"
           />
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-base font-semibold tracking-tight text-slate-100">
-                CHIBI
-              </h1>
-              <span className="text-xs text-slate-400">Adaptive Trading</span>
-              <span
-                data-testid="execution-mode-badge"
-                className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                  isLiveMode
-                    ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                    : "border-sky-500/30 bg-sky-500/10 text-sky-300"
-                }`}
-              >
-                {mode}
-              </span>
-              <span
-                role="status"
-                data-testid="connection-badge"
-                className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${connectionBadge.cls}`}
-              >
-                {connectionBadge.label}
-              </span>
-              {vm?.dailyMaxLossHit && (
-                <span
-                  data-testid="entries-halted-badge"
-                  className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300"
-                >
-                  ENTRIES HALTED
-                </span>
-              )}
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-slate-400">
-              <span>
-                Last poll: <span className="text-slate-300">{formatLocalTimeWithZone(lastPollAt)}</span>
-              </span>
-              {vm?.snapshotUpdatedAt && (
-                <span>
-                  Snapshot:{" "}
-                  <span className="text-slate-300">
-                    {formatLocalTimeWithZone(vm.snapshotUpdatedAt)}
-                  </span>
-                </span>
-              )}
-            </div>
-          </div>
+          <h1 className="text-sm font-semibold tracking-tight text-slate-100">
+            CHIBI
+          </h1>
+          <span className="hidden text-xs text-slate-500 sm:inline">·</span>
+          <span className="hidden text-xs text-slate-400 sm:inline">
+            Adaptive Trading Workstation
+          </span>
+          <span
+            data-testid="execution-mode-badge"
+            className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${
+              isLiveMode
+                ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                : "border-sky-500/30 bg-sky-500/10 text-sky-300"
+            }`}
+          >
+            {mode}
+          </span>
+          <span
+            role="status"
+            data-testid="connection-badge"
+            className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${connectionBadge.cls}`}
+          >
+            {connectionBadge.label}
+          </span>
+          {vm?.dailyMaxLossHit && (
+            <span
+              data-testid="entries-halted-badge"
+              className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300"
+            >
+              ENTRIES HALTED
+            </span>
+          )}
         </div>
 
-        {vm && (
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
-            <span
-              data-testid="focus-state-badge"
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200"
-            >
-              {vm.focusState}
-            </span>
-            <span className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 text-slate-400">
-              lane: {vm.huntingLane}
-            </span>
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
+          {vm && (
+            <>
+              <span
+                data-testid="focus-state-badge"
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200"
+              >
+                {vm.focusState}
+              </span>
+              <span className="hidden rounded border border-slate-800 bg-slate-900/70 px-2 py-0.5 text-slate-400 md:inline">
+                lane: {vm.huntingLane}
+              </span>
+            </>
+          )}
+          <span className="text-slate-500">
+            Poll <span className="text-slate-300">{formatLocalTimeWithZone(lastPollAt)}</span>
+          </span>
+        </div>
+      </div>
+
+      {/* Compact Hero Banner with Gradient Overlay */}
+      <div
+        className="relative overflow-hidden rounded-xl border border-slate-800 bg-slate-950"
+        style={{ minHeight: 112 }}
+      >
+        {/* Background artwork cropped cleanly on the right */}
+        <img
+          src="/chibi_agent.png"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 h-full w-64 select-none object-cover object-[center_22%] opacity-40 sm:w-80"
+        />
+        {/* Multi-stop dark slate gradient overlay for legibility */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#060911] via-[#060911]/90 to-[#060911]/25"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#060911]/90 via-transparent to-transparent"
+        />
+
+        <div className="relative z-10 flex flex-col justify-between gap-2 px-5 py-4 sm:flex-row sm:items-end">
+          <div>
+            <p className="font-mono text-[11px] uppercase tracking-widest text-sky-400/90">
+              Solana Autonomous Desk
+            </p>
+            <p className="mt-0.5 text-lg font-semibold tracking-tight text-slate-100">
+              CHIBI Trading Console
+            </p>
+            {vm?.snapshotUpdatedAt && (
+              <p className="mt-1 font-mono text-[11px] text-slate-400">
+                Snapshot:{" "}
+                <span className="text-slate-300">
+                  {formatLocalTimeWithZone(vm.snapshotUpdatedAt)}
+                </span>
+                {vm.huntingLane ? ` · ${vm.huntingLane}` : ""}
+              </p>
+            )}
           </div>
-        )}
+          {vm?.latestRationale && (
+            <p className="max-w-md truncate rounded-md border border-slate-800/90 bg-slate-950/75 px-2.5 py-1 font-mono text-[11px] text-slate-300 backdrop-blur-sm">
+              {vm.latestRationale}
+            </p>
+          )}
+        </div>
       </div>
 
       {/* Diagnostic / Stale Banner */}

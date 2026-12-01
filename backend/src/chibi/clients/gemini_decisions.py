@@ -149,13 +149,14 @@ class GeminiDecisionClient:
         *,
         config: AgentConfig,
         breakout_scores: Optional[dict[str, int]] = None,
+        force_refresh: bool = False,
     ) -> dict[str, AlphaDecision]:
         decisions: dict[str, AlphaDecision] = {}
         uncached: list[CandidateToken] = []
         bt_map = breakout_scores or {}
 
         for cand in candidates:
-            cached = self.get_cached_narrative(cand.mint)
+            cached = None if force_refresh else self.get_cached_narrative(cand.mint)
             if cached is not None:
                 narr = float(cached["narrative_strength"])
                 vamp = float(cached["is_copycat_vamp"])

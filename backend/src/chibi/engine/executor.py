@@ -101,6 +101,8 @@ async def _execute_buy(
     now_iso: str,
     mode: str,
 ) -> dict[str, Any]:
+    if order.strategy == "AI_DIRECTED_ENTRY" and mode != "paper":
+        return {"executed": False, "reason": "AI_DIRECTED_PAPER_ONLY"}
     if order.lane == "chart_slot" and order.strategy == "BREAKOUT_IGNITION":
         if not is_valid_pool_address(order.pair_address, order.mint):
             return {"executed": False, "reason": "INVALID_PINNED_POOL"}

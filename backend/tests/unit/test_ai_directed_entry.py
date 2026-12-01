@@ -1,0 +1,205 @@
+"""Focused tests for paper-only AI_DIRECTED_ENTRY strategy, fresh re-check, and executor guard."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from chibi.clients.geckoterminal import GeckoTerminalClient
+from chibi.clients.gemini_decisions import GeminiDecisionClient
+from chibi.clients.jupiter import JupiterClient
+from chibi.config import AgentConfig
+from chibi.domain.models import AlphaDecision, CandidateToken, PendingOrder
+from chibi.engine.alpha import evaluate_ai_directed_gates, run_alpha_node
+from chibi.engine.executor import execute_pending_order
+from chibi.storage.database import AgentDatabase
+from chibi.storage.ledger import StateLedger
+
+MINT = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+POOL = "7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm"
+
+
+def _cand() -> CandidateToken:
+    return CandidateToken(
+        mint=MINT,
+        symbol="OFFCUT",
+        pair_address=POOL,
+        dex_id="raydium",
+        price_usd=0.01,
+        price_native=0.00005,
+        market_cap_usd=400_000.0,
+        liquidity_usd=60_000.0,
+        volume_5m_usd=10_000.0,
+        volume_1h_usd=80_000.0,
+        buys_5m=20,
+        sells_5m=6,
+    )
+
+
+def _ai_cfg(**overrides) -> AgentConfig:
+    defaults = dict(
+        EXECUTION_MODE="paper",
+        CHART_ENABLED_STRATEGIES="AI_DIRECTED_ENTRY",
+        AI_DIRECTED_ENTRY_ENABLED=True,
+        AI_DIRECTED_MIN_CONFIDENCE=0.70,
+        AI_DIRECTED_MIN_NARRATIVE_SCORE=2.0,
+        AI_DIRECTED_MIN_MOMENTUM_SCORE=2.5,
+        AI_DIRECTED_MAX_VAMP_SCORE=0.55,
+        AI_DIRECTED_MIN_SOAK_SECONDS=30.0,
+        MAX_REENTRIES_PER_MINT=0,
+    )
+    defaults.update(overrides)
+    return AgentConfig(**defaults)
+
+
+def test_ai_directed_gates_paper_only_and_denial_reasons() -> None:
+    cand = _cand()
+    good_dec = AlphaDecision(
+        mint=MINT,
+        symbol="OFFCUT",
+        narrative_strength=2.4,
+        momentum_quality=3.1,
+        is_copycat_vamp=0.45,
+        action="BUY",
+        action_confidence=0.76,
+        rationale="Decision-1: BUY",
+    )
+
+    # Paper mode approves without any deterministic chart setup
+    ok, reason = evaluate_ai_directed_gates(
+        cand, good_dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg()
+    )
+    assert ok is True and reason == "APPROVED:AI_DIRECTED_ENTRY"
+
+    # Live mode hard-blocks AI_DIRECTED_ENTRY
+    ok_live, r_live = evaluate_ai_directed_gates(
+        cand, good_dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg(EXECUTION_MODE="live")
+    )
+    assert ok_live is False and r_live == "PAPER_ONLY_LIVE_BLOCKED"
+
+    # Exact denial reasons
+    ok_soak, r_soak = evaluate_ai_directed_gates(
+        cand, good_dec, soak_seconds=10.0, safety_passed=True, config=_ai_cfg()
+    )
+    assert ok_soak is False and r_soak.startswith("SOAKING")
+
+    low_conf = good_dec.model_copy(update={"action_confidence": 0.62})
+    ok_c, r_c = evaluate_ai_directed_gates(
+        cand, low_conf, soak_seconds=45.0, safety_passed=True, config=_ai_cfg()
+    )
+    assert ok_c is False and r_c.startswith("LOW_CONFIDENCE")
+
+
+@pytest.mark.asyncio
+async def test_executor_blocks_ai_directed_in_live_mode() -> None:
+    cfg = _ai_cfg(EXECUTION_MODE="live")
+    db = AgentDatabase(":memory:")
+    ledger = StateLedger(db)
+    order = PendingOrder(
+        lane="chart_slot",
+        side="BUY",
+        mint=MINT,
+        symbol="OFFCUT",
+        pair_address=POOL,
+        amount_atomic=500_000_000,
+        strategy="AI_DIRECTED_ENTRY",
+        reason="AI_DIRECTED_ENTRY",
+    )
+    async with httpx.AsyncClient() as http:
+        res = await execute_pending_order(
+            order, config=cfg, db=db, ledger=ledger, http_client=http, jupiter=JupiterClient(cfg)
+        )
+    assert res["executed"] is False
+    assert res["reason"] == "AI_DIRECTED_PAPER_ONLY"
+    db.close()
+
+
+@pytest.mark.asyncio
+async def test_cached_buy_triggers_fresh_recheck_before_entry() -> None:
+    cfg = _ai_cfg()
+    db = AgentDatabase(":memory:")
+    cand = _cand()
+    db.upsert_watchlist_entry(
+        {
+            "mint": MINT,
+            "symbol": "OFFCUT",
+            "pair_address": POOL,
+            "added_at": (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat(),
+            "safety_passed": True,
+            "candidate": cand.model_dump(),
+        }
+    )
+
+    calls: list[bool] = []
+
+    class StubDecisionClient(GeminiDecisionClient):
+        async def evaluate_batch(self, candidates, *, config, breakout_scores=None, force_refresh=False):
+            calls.append(force_refresh)
+            if not force_refresh:
+                # First pass returns cached BUY
+                return {
+                    MINT: AlphaDecision(
+                        mint=MINT,
+                        symbol="OFFCUT",
+                        narrative_strength=2.5,
+                        momentum_quality=3.2,
+                        is_copycat_vamp=0.40,
+                        action="BUY",
+                        action_confidence=0.78,
+                        rationale="[Cache] BUY",
+                        from_narrative_cache=True,
+                    )
+                }
+            # Fresh re-check downgrades to WATCH -> must NOT approve!
+            return {
+                MINT: AlphaDecision(
+                    mint=MINT,
+                    symbol="OFFCUT",
+                    narrative_strength=2.5,
+                    momentum_quality=2.1,
+                    is_copycat_vamp=0.40,
+                    action="WATCH",
+                    action_confidence=0.55,
+                    rationale="Fresh Decision-1: WATCH",
+                    from_narrative_cache=False,
+                )
+            }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "/tokens/v1/solana/" in str(req.url):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "chainId": "solana",
+                        "dexId": "raydium",
+                        "pairAddress": POOL,
+                        "baseToken": {"address": MINT, "symbol": "OFFCUT"},
+                        "priceUsd": "0.01",
+                        "priceNative": "0.00005",
+                        "marketCap": 400_000.0,
+                        "liquidity": {"usd": 60_000.0},
+                        "txns": {"m5": {"buys": 10, "sells": 8}},
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        res = await run_alpha_node(
+            {"safe_candidates": [cand.model_dump()]},
+            config=cfg,
+            db=db,
+            http_client=http,
+            decision_client=StubDecisionClient(api_key=""),
+            jupiter=JupiterClient(cfg),
+            gecko=GeckoTerminalClient(cfg),
+        )
+    assert calls == [False, True]
+    assert res["pending_order"] is None
+    wl = db.get_watchlist()[0]
+    assert wl["latest_scores"]["approved"] is False
+    assert wl["latest_scores"]["entry_reason"].startswith("FRESH_RECHECK:")
+    db.close()

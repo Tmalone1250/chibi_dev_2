@@ -1,4 +1,4 @@
-"""Alpha node: OHLCV + Scalper Engine + Leg 2 + Gemini Decisions + winner selection."""
+"""Alpha node: OHLCV context + AI_DIRECTED_ENTRY (paper-only) + deterministic strategies."""
 
 from __future__ import annotations
 
@@ -8,7 +8,11 @@ from typing import Any
 
 import httpx
 
-from chibi.clients.dexscreener import fetch_dexscreener_pairs_batched, select_pinned_dexscreener_pair
+from chibi.clients.dexscreener import (
+    fetch_dexscreener_pairs_batched,
+    pair_to_candidate,
+    select_pinned_dexscreener_pair,
+)
 from chibi.clients.geckoterminal import (
     GeckoTerminalClient,
     evaluate_ohlcv_provenance,
@@ -17,12 +21,63 @@ from chibi.clients.geckoterminal import (
 from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig
-from chibi.domain.models import CandidateToken, FocusState, PendingOrder
+from chibi.domain.models import AlphaDecision, CandidateToken, FocusState, PendingOrder
 from chibi.domain.pool_identity import is_valid_pool_address
 from chibi.storage.database import AgentDatabase, utc_now
 from chibi.strategies.scalper_engine import evaluate_scalper_entry
 
 logger = logging.getLogger("chibi.engine.alpha")
+
+
+def evaluate_ai_directed_gates(
+    cand: CandidateToken,
+    dec: AlphaDecision,
+    *,
+    soak_seconds: float,
+    safety_passed: bool,
+    config: AgentConfig,
+) -> tuple[bool, str]:
+    """Evaluate paper-only AI_DIRECTED_ENTRY gates. Returns (eligible, exact_reason)."""
+    if config.EXECUTION_MODE != "paper":
+        return False, "PAPER_ONLY_LIVE_BLOCKED"
+    if not config.AI_DIRECTED_ENTRY_ENABLED:
+        return False, "AI_DIRECTED_DISABLED"
+    if not safety_passed:
+        return False, "SAFETY_UNVERIFIED"
+    if soak_seconds < config.AI_DIRECTED_MIN_SOAK_SECONDS:
+        return False, f"SOAKING ({int(soak_seconds)}/{int(config.AI_DIRECTED_MIN_SOAK_SECONDS)}s)"
+    if not is_valid_pool_address(cand.pair_address, cand.mint):
+        return False, "INVALID_PINNED_POOL"
+    if dec.rationale.startswith("Decision API error"):
+        return False, "DECISION_API_ERROR"
+    if dec.action != "BUY":
+        return False, f"AI_ACTION_{dec.action}"
+    if dec.action_confidence < config.AI_DIRECTED_MIN_CONFIDENCE:
+        return (
+            False,
+            f"LOW_CONFIDENCE ({int(dec.action_confidence * 100)}% < {int(config.AI_DIRECTED_MIN_CONFIDENCE * 100)}%)",
+        )
+    if dec.narrative_strength < config.AI_DIRECTED_MIN_NARRATIVE_SCORE:
+        return (
+            False,
+            f"LOW_NARRATIVE ({dec.narrative_strength:.1f} < {config.AI_DIRECTED_MIN_NARRATIVE_SCORE:.1f})",
+        )
+    if dec.momentum_quality < config.AI_DIRECTED_MIN_MOMENTUM_SCORE:
+        return (
+            False,
+            f"LOW_MOMENTUM ({dec.momentum_quality:.1f} < {config.AI_DIRECTED_MIN_MOMENTUM_SCORE:.1f})",
+        )
+    if dec.is_copycat_vamp > config.AI_DIRECTED_MAX_VAMP_SCORE:
+        return (
+            False,
+            f"HIGH_VAMP ({dec.is_copycat_vamp:.2f} > {config.AI_DIRECTED_MAX_VAMP_SCORE:.2f})",
+        )
+    min_mc, max_mc, _ = config.lane_bounds()
+    if cand.liquidity_usd < config.MIN_LIQUIDITY_USD:
+        return False, f"LOW_LIQUIDITY (${cand.liquidity_usd:,.0f})"
+    if not (min_mc <= cand.market_cap_usd <= max_mc):
+        return False, f"MC_OUT_OF_RANGE (${cand.market_cap_usd:,.0f})"
+    return True, "APPROVED:AI_DIRECTED_ENTRY"
 
 
 async def run_alpha_node(
@@ -39,18 +94,23 @@ async def run_alpha_node(
     now_dt = utc_now()
     now_ts = now_dt.timestamp()
     enabled_strats = config.enabled_chart_strategies()
+    ai_directed_active = config.is_ai_directed_active()
+    deterministic_strats = enabled_strats - {"AI_DIRECTED_ENTRY"}
 
     watchlist = db.get_watchlist()
-    safe_mints = {c["mint"] for c in (state.get("safe_candidates") or []) if isinstance(c, dict) and c.get("mint")}
+    safe_mints = {
+        c["mint"] for c in (state.get("safe_candidates") or []) if isinstance(c, dict) and c.get("mint")
+    }
     safe_entries = [w for w in watchlist if w["mint"] in safe_mints and w.get("safety_passed")]
     if not safe_entries:
         return {"pending_order": None}
 
     candidates: list[CandidateToken] = []
+    soak_sec_by_mint: dict[str, float] = {}
     scalper_by_mint: dict[str, Any] = {}
     bt_score_by_mint: dict[str, int] = {}
 
-    # 1. OHLCV fetch (5m + conditional 1m fallback) & Scalper Engine per safe candidate
+    # 1. Contextual OHLCV + Scalper/Breakout telemetry (preserved for research even in AI-directed mode)
     for entry in safe_entries:
         cand = CandidateToken.model_validate(entry["candidate"])
         candidates.append(cand)
@@ -58,9 +118,11 @@ async def run_alpha_node(
             added_dt = datetime.fromisoformat(entry["added_at"])
             if added_dt.tzinfo is None:
                 added_dt = added_dt.replace(tzinfo=timezone.utc)
-            soak_min = max(0.0, (now_dt - added_dt).total_seconds() / 60.0)
+            soak_sec = max(0.0, (now_dt - added_dt).total_seconds())
         except Exception:
-            soak_min = 0.0
+            soak_sec = 0.0
+        soak_sec_by_mint[cand.mint] = soak_sec
+        soak_min = soak_sec / 60.0
 
         candles = []
         tf = "5m"
@@ -113,12 +175,12 @@ async def run_alpha_node(
                     ohlcv_source=ohlcv_source,
                 )
 
-    # 2. Gemini Decisions batch evaluation (with 30m narrative cache)
+    # 2. Gemini Decisions batch evaluation (30m narrative cache for routine monitoring)
     decisions = await decision_client.evaluate_batch(
         candidates, config=config, breakout_scores=bt_score_by_mint
     )
 
-    approved_pool: list[tuple[CandidateToken, Any, Any, dict[str, Any]]] = []
+    approved_pool: list[tuple[CandidateToken, str, AlphaDecision, dict[str, Any]]] = []
     latest_rationale = ""
 
     for entry in safe_entries:
@@ -126,10 +188,11 @@ async def run_alpha_node(
         cand = next(c for c in candidates if c.mint == mint)
         sig = scalper_by_mint[mint]
         dec = decisions[mint]
+        soak_sec = soak_sec_by_mint[mint]
         leg2_score = float(entry.get("leg2_score") or 0.0)
         latest_rationale = f"${cand.symbol}: {dec.rationale}"
 
-        # Eviction rules: High Vamp or Low Score
+        # Eviction rules: High Vamp or Low Score (never evict on transient API error)
         vamp_strikes = int(entry.get("vamp_strikes") or 0)
         if dec.is_copycat_vamp >= config.VAMP_EVICT_THRESHOLD:
             db.remove_from_watchlist(mint)
@@ -145,39 +208,109 @@ async def run_alpha_node(
         else:
             vamp_strikes = 0
 
-        if dec.narrative_strength < 2.0 and dec.momentum_quality < 2.0 and not dec.rationale.startswith("Decision API error"):
+        if (
+            dec.narrative_strength < 2.0
+            and dec.momentum_quality < 2.0
+            and not dec.rationale.startswith("Decision API error")
+        ):
             db.remove_from_watchlist(mint)
             db.set_cooldown(mint, minutes=config.LOW_SCORE_COOLDOWN_MINUTES, reason="LOW_SCORE", now=now_dt)
             continue
 
-        # Entry Approval Gating
-        standard_approved = (
-            dec.action == "BUY"
-            and dec.action_confidence >= config.MIN_BUY_CONFIDENCE
-            and dec.is_copycat_vamp <= config.MAX_VAMP_ENTRY
-            and dec.narrative_strength >= config.MIN_NARRATIVE_SCORE
-            and dec.momentum_quality >= config.MIN_MOMENTUM_SCORE
-        )
-        leg2_fast_track = (
-            "LEG2_ENTRY" in enabled_strats
-            and leg2_score >= 70.0
-            and dec.is_copycat_vamp <= config.MAX_VAMP_ENTRY
-            and dec.momentum_quality >= 2.8
-            and (
-                (dec.action == "BUY" and dec.action_confidence >= 0.55)
-                or (dec.action == "WATCH" and leg2_score >= 80.0)
+        # 3. Strategy Qualification
+        chosen_strategy = "NONE"
+        approved = False
+        entry_eligible = False
+        entry_reason = ""
+
+        if ai_directed_active:
+            ai_ok, ai_reason = evaluate_ai_directed_gates(
+                cand,
+                dec,
+                soak_seconds=soak_sec,
+                safety_passed=bool(entry.get("safety_passed", False)),
+                config=config,
             )
-        )
-        setup_allowed = sig.setup_type in enabled_strats
-        pool_ok = (
-            is_valid_pool_address(cand.pair_address, mint)
-            if sig.setup_type == "BREAKOUT_IGNITION"
-            else True
-        )
-        approved = bool((standard_approved or leg2_fast_track) and sig.eligible and setup_allowed and pool_ok)
+            if ai_ok:
+                # Never allow a stale cached BUY to authorize execution — refresh live market + Gemini decision!
+                if dec.from_narrative_cache:
+                    live_pairs = await fetch_dexscreener_pairs_batched(http_client, config, [mint])
+                    pinned, pin_status = select_pinned_dexscreener_pair(
+                        live_pairs, mint=mint, pair_address=cand.pair_address
+                    )
+                    if pinned is None or pin_status not in ("MATCHED", "INCOMPLETE_DATA"):
+                        ai_ok = False
+                        ai_reason = f"FRESH_MARKET_UNAVAILABLE ({pin_status})"
+                    else:
+                        cand = pair_to_candidate(
+                            pinned,
+                            discovery_source=cand.discovery_source,
+                            boost_amount=cand.boost_amount,
+                            now_ts=now_ts,
+                        )
+                        fresh_map = await decision_client.evaluate_batch(
+                            [cand],
+                            config=config,
+                            breakout_scores=bt_score_by_mint,
+                            force_refresh=True,
+                        )
+                        dec = fresh_map[mint]
+                        latest_rationale = f"${cand.symbol}: {dec.rationale}"
+                        ai_ok, ai_reason = evaluate_ai_directed_gates(
+                            cand,
+                            dec,
+                            soak_seconds=soak_sec,
+                            safety_passed=bool(entry.get("safety_passed", False)),
+                            config=config,
+                        )
+                        if not ai_ok:
+                            ai_reason = f"FRESH_RECHECK:{ai_reason}"
+
+            if ai_ok:
+                approved = True
+                entry_eligible = True
+                chosen_strategy = "AI_DIRECTED_ENTRY"
+                entry_reason = "APPROVED:AI_DIRECTED_ENTRY"
+            else:
+                entry_reason = ai_reason
+
+        # Deterministic chart strategies (only if enabled alongside or instead of AI_DIRECTED_ENTRY)
+        if not approved and deterministic_strats:
+            standard_approved = (
+                dec.action == "BUY"
+                and dec.action_confidence >= config.MIN_BUY_CONFIDENCE
+                and dec.is_copycat_vamp <= config.MAX_VAMP_ENTRY
+                and dec.narrative_strength >= config.MIN_NARRATIVE_SCORE
+                and dec.momentum_quality >= config.MIN_MOMENTUM_SCORE
+            )
+            leg2_fast_track = (
+                "LEG2_ENTRY" in deterministic_strats
+                and leg2_score >= 70.0
+                and dec.is_copycat_vamp <= config.MAX_VAMP_ENTRY
+                and dec.momentum_quality >= 2.8
+                and (
+                    (dec.action == "BUY" and dec.action_confidence >= 0.55)
+                    or (dec.action == "WATCH" and leg2_score >= 80.0)
+                )
+            )
+            setup_allowed = sig.setup_type in deterministic_strats
+            pool_ok = (
+                is_valid_pool_address(cand.pair_address, mint)
+                if sig.setup_type == "BREAKOUT_IGNITION"
+                else True
+            )
+            if (standard_approved or leg2_fast_track) and sig.eligible and setup_allowed and pool_ok:
+                approved = True
+                entry_eligible = True
+                chosen_strategy = sig.setup_type
+                entry_reason = f"APPROVED:{sig.setup_type}"
+            elif not entry_reason:
+                entry_reason = sig.reason or "DETERMINISTIC_GATES_UNMET"
 
         dec.approved = approved
-        dec.setup_type = sig.setup_type
+        dec.entry_eligible = entry_eligible
+        dec.entry_reason = entry_reason
+        dec.setup_type = chosen_strategy if approved else sig.setup_type
         dec.leg2_score = leg2_score
         dec.breakout_telemetry = sig.breakout_telemetry.model_dump() if sig.breakout_telemetry else None
 
@@ -199,6 +332,7 @@ async def run_alpha_node(
             asset_id=mint,
             mc_usd=cand.market_cap_usd,
             liq_usd=cand.liquidity_usd,
+            soak_minutes=round(soak_sec / 60.0, 2),
             rsi=sig.rsi_5m,
             leg2_score=leg2_score,
             narrative_score=dec.narrative_strength,
@@ -207,8 +341,8 @@ async def run_alpha_node(
             buy_confidence=dec.action_confidence,
             breakout_score=sig.breakout_telemetry.score if sig.breakout_telemetry else None,
             breakout_state=sig.breakout_telemetry.state if sig.breakout_telemetry else None,
-            strategy=sig.setup_type,
-            reason="APPROVED" if approved else sig.reason,
+            strategy=chosen_strategy if approved else ("AI_DIRECTED_ENTRY" if ai_directed_active else sig.setup_type),
+            reason=entry_reason,
             pair_address=cand.pair_address,
             dex_id=cand.dex_id,
         )
@@ -217,29 +351,28 @@ async def run_alpha_node(
                 **entry,
                 "vamp_strikes": vamp_strikes,
                 "rsi_5m": sig.rsi_5m,
-                "setup_type": sig.setup_type,
-                "scalper_eligible": sig.eligible,
+                "setup_type": chosen_strategy if approved else sig.setup_type,
+                "scalper_eligible": entry_eligible if ai_directed_active else sig.eligible,
                 "dist_from_1h_high_pct": sig.dist_from_1h_high_pct,
                 "last_evaluated_at": now_dt.isoformat(),
                 "latest_scores": scores_payload,
+                "candidate": cand.model_dump(),
             }
         )
         if approved:
-            approved_pool.append((cand, sig, dec, entry))
+            approved_pool.append((cand, chosen_strategy, dec, entry))
+
         logger.info(
-            "[Alpha] $%s | action=%s(%.0f%%) N=%.1f M=%.1f V=%.2f | setup=%s eligible=%s (%s) | leg2=%.0f | bt=%s | approved=%s",
+            "[Alpha] $%s | action=%s(%.0f%%) N=%.1f M=%.1f V=%.2f | strat=%s | approved=%s | reason=%s",
             cand.symbol,
             dec.action,
             dec.action_confidence * 100,
             dec.narrative_strength,
             dec.momentum_quality,
             dec.is_copycat_vamp,
-            sig.setup_type,
-            sig.eligible,
-            sig.reason,
-            leg2_score,
-            f"{sig.breakout_telemetry.score}/{sig.breakout_telemetry.state}" if sig.breakout_telemetry else "none",
+            chosen_strategy if approved else ("AI_DIRECTED" if ai_directed_active else sig.setup_type),
             approved,
+            entry_reason,
         )
 
     if latest_rationale:
@@ -251,13 +384,13 @@ async def run_alpha_node(
     # Winner Selection
     approved_pool.sort(
         key=lambda item: (
-            item[2].narrative_strength + item[2].momentum_quality + (float(item[3].get("leg2_score") or 0.0) / 25.0),
             item[2].action_confidence,
+            item[2].narrative_strength + item[2].momentum_quality,
             -item[2].is_copycat_vamp,
         ),
         reverse=True,
     )
-    winner_cand, winner_sig, winner_dec, _ = approved_pool[0]
+    winner_cand, winner_strat, winner_dec, _ = approved_pool[0]
 
     # Phase E4A Provenance Capture
     approval_price_native = winner_cand.price_native
@@ -289,8 +422,8 @@ async def run_alpha_node(
         dex_id=winner_cand.dex_id or None,
         amount_atomic=int(round(config.TRADE_SIZE_SOL * 1e9)),
         token_decimals=decimals,
-        strategy=winner_sig.setup_type or "SCALPER",
-        reason=f"ALPHA_{winner_sig.setup_type}",
+        strategy=winner_strat,
+        reason=winner_strat if winner_strat == "AI_DIRECTED_ENTRY" else f"ALPHA_{winner_strat}",
         rationale=winner_dec.rationale,
         target_state=FocusState.IN_POSITION.value,
         entry_liquidity_usd=winner_cand.liquidity_usd,

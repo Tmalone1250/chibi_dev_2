@@ -48,16 +48,21 @@ export interface WorkstationCandidate {
   liquidityUsd: number | null;
   status: string;
   safetyPassed: boolean;
+  timeInSlotSeconds: number;
   timeInSlotMinutes: number;
   lastEvaluatedAt: string | null;
-  setupType: string;
-  scalperEligible: boolean;
+  entryEligible: boolean;
+  entryReason: string;
   action: string | null;
   actionConfidence: number | null;
   approved: boolean;
   rationale: string | null;
   vampStrikes: number;
-  leg2Score: number | null;
+  // Retained purely for optional expandable diagnostics
+  legacySetupType: string;
+  legacyLeg2Score: number | null;
+  legacyBreakoutScore: number | null;
+  legacyBreakoutState: string | null;
 }
 
 export interface WorkstationDecisionItem {
@@ -68,6 +73,8 @@ export interface WorkstationDecisionItem {
   phase: string;
   action: string;
   confidence: number | null;
+  approved: boolean | null;
+  entryReason: string | null;
   rationale: string;
   kind: "ai_decision" | "gate_or_error";
 }
@@ -87,6 +94,8 @@ export interface WorkstationViewModel {
   executionMode: string;
   focusState: string;
   huntingLane: string;
+  enabledChartStrategies: string[];
+  aiDirectedEntryEnabled: boolean;
   snapshotUpdatedAt: string;
   cashSol: number;
   exposureSol: number | null;
@@ -243,47 +252,75 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
     }
   }
 
-  const candidates: WorkstationCandidate[] = (payload.active_watchlist ?? []).map((w: WatchlistSlot) => ({
-    mint: w.mint,
-    symbol: w.symbol || "UNKNOWN",
-    pairAddress: w.pair_address || null,
-    discoverySource: w.discovery_source || "UNKNOWN",
-    marketCapUsd: isPositiveFinite(w.market_cap_usd) ? w.market_cap_usd : null,
-    liquidityUsd: isPositiveFinite(w.liquidity_usd) ? w.liquidity_usd : null,
-    status: w.status || "UNKNOWN",
-    safetyPassed: Boolean(w.safety_passed),
-    timeInSlotMinutes: isFiniteNum(w.time_in_slot_minutes) ? w.time_in_slot_minutes : 0,
-    lastEvaluatedAt: w.last_evaluated_at || null,
-    setupType: w.setup_type || "NONE",
-    scalperEligible: Boolean(w.scalper_eligible),
-    action: w.scores?.action ?? null,
-    actionConfidence: isFiniteNum(w.scores?.action_confidence) ? w.scores!.action_confidence! : null,
-    approved: Boolean(w.scores?.approved),
-    rationale: w.scores?.rationale ?? null,
-    vampStrikes: isFiniteNum(w.vamp_strikes) ? w.vamp_strikes : 0,
-    leg2Score: isFiniteNum(w.leg2_score) ? w.leg2_score : null,
-  }));
+  const candidates: WorkstationCandidate[] = (payload.active_watchlist ?? []).map((w: WatchlistSlot) => {
+    const entryEligible = Boolean(w.entry_eligible ?? w.scores?.entry_eligible ?? false);
+    const entryReason =
+      w.entry_reason ||
+      w.scores?.entry_reason ||
+      (w.scores?.approved
+        ? "APPROVED"
+        : w.status === "SOAKING"
+          ? "SOAKING"
+          : w.scores
+            ? "GATES_UNMET"
+            : "AWAITING_EVALUATION");
+    return {
+      mint: w.mint,
+      symbol: w.symbol || "UNKNOWN",
+      pairAddress: w.pair_address || null,
+      discoverySource: w.discovery_source || "UNKNOWN",
+      marketCapUsd: isPositiveFinite(w.market_cap_usd) ? w.market_cap_usd : null,
+      liquidityUsd: isPositiveFinite(w.liquidity_usd) ? w.liquidity_usd : null,
+      status: w.status || "UNKNOWN",
+      safetyPassed: Boolean(w.safety_passed),
+      timeInSlotSeconds: isFiniteNum(w.time_in_slot_seconds) ? w.time_in_slot_seconds : 0,
+      timeInSlotMinutes: isFiniteNum(w.time_in_slot_minutes) ? w.time_in_slot_minutes : 0,
+      lastEvaluatedAt: w.last_evaluated_at || null,
+      entryEligible,
+      entryReason,
+      action: w.scores?.action ?? null,
+      actionConfidence: isFiniteNum(w.scores?.action_confidence) ? w.scores!.action_confidence! : null,
+      approved: Boolean(w.scores?.approved),
+      rationale: w.scores?.rationale ?? null,
+      vampStrikes: isFiniteNum(w.vamp_strikes) ? w.vamp_strikes : 0,
+      legacySetupType: w.setup_type || "NONE",
+      legacyLeg2Score: isFiniteNum(w.leg2_score) ? w.leg2_score : null,
+      legacyBreakoutScore: isFiniteNum(w.breakout_telemetry?.score)
+        ? w.breakout_telemetry!.score
+        : null,
+      legacyBreakoutState: w.breakout_telemetry?.state ?? null,
+    };
+  });
 
-  const decisions: WorkstationDecisionItem[] = (payload.decision_1_rationales ?? []).map(
-    (d: DecisionLogEntry, idx: number) => {
-      const rat = d.rationale || "";
-      const isGateOrErr =
-        rat.startsWith("Decision API error") ||
-        d.phase?.toUpperCase().includes("SAFETY") ||
-        d.phase?.toUpperCase().includes("GATE");
-      return {
-        id: `${d.timestamp}:${d.mint}:${idx}`,
-        timestamp: d.timestamp,
-        symbol: d.symbol || "UNKNOWN",
-        mint: d.mint,
-        phase: d.phase || "ENTRY",
-        action: d.action || "UNKNOWN",
-        confidence: isFiniteNum(d.confidence) ? d.confidence : null,
-        rationale: rat,
-        kind: isGateOrErr ? "gate_or_error" : "ai_decision",
-      };
-    },
-  );
+  // Deduplicate AI decisions by mint (newest-first), keeping the latest metrics per unique mint
+  const seenDecisionMints = new Set<string>();
+  const decisions: WorkstationDecisionItem[] = [];
+  for (const d of payload.decision_1_rationales ?? []) {
+    const mintKey = (d.mint || "").trim();
+    if (mintKey) {
+      if (seenDecisionMints.has(mintKey)) continue;
+      seenDecisionMints.add(mintKey);
+    }
+    const rat = d.rationale || "";
+    const sc = (d.scores ?? {}) as Record<string, unknown>;
+    const isGateOrErr =
+      rat.startsWith("Decision API error") ||
+      d.phase?.toUpperCase().includes("SAFETY") ||
+      d.phase?.toUpperCase().includes("GATE");
+    decisions.push({
+      id: mintKey || `${d.timestamp}:${decisions.length}`,
+      timestamp: d.timestamp,
+      symbol: d.symbol || "UNKNOWN",
+      mint: d.mint,
+      phase: d.phase || "ENTRY",
+      action: d.action || "UNKNOWN",
+      confidence: isFiniteNum(d.confidence) ? d.confidence : null,
+      approved: typeof sc.approved === "boolean" ? sc.approved : null,
+      entryReason: typeof sc.entry_reason === "string" && sc.entry_reason ? sc.entry_reason : null,
+      rationale: rat,
+      kind: isGateOrErr ? "gate_or_error" : "ai_decision",
+    });
+  }
 
   const closedTrades = Array.isArray(payload.recent_trades) ? payload.recent_trades : [];
   const rawSummary = payload.closed_trades_summary;
@@ -307,6 +344,10 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
     executionMode: payload.execution_mode,
     focusState: payload.focus_state,
     huntingLane: payload.hunting_lane || "—",
+    enabledChartStrategies: Array.isArray(payload.enabled_chart_strategies)
+      ? payload.enabled_chart_strategies
+      : [],
+    aiDirectedEntryEnabled: Boolean(payload.ai_directed_entry_enabled),
     snapshotUpdatedAt: payload.updated_at,
     cashSol,
     exposureSol,
