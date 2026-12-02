@@ -209,6 +209,8 @@ export interface ClosedTrade {
   exit_category?: "PROTECTIVE" | "AI_DISCRETIONARY" | "MANUAL" | string;
   attribution?: string;
   mixed_management?: boolean;
+  cooldown_overridden?: boolean;
+  cooldown_override_reason?: string | null;
   entry_sol: number | null;
   exit_sol: number;
   pnl_sol: number | null;
@@ -284,6 +286,16 @@ export interface OperatorAuditEntry {
   idempotency_key: string | null;
 }
 
+export interface CooldownDetail {
+  mint: string;
+  created_at?: string | null;
+  expires_at: string;
+  reason: string;
+  remaining_seconds?: number;
+  override_eligible?: boolean;
+  category?: "STRATEGY" | "SAFETY_VETO" | string;
+}
+
 export interface TerminalStatePayload {
   operating_mode: OperatingMode;
   execution_mode: string;
@@ -296,6 +308,7 @@ export interface TerminalStatePayload {
   };
   pending_orders: ConditionalOrder[];
   assisted_proposals: AssistedProposal[];
+  active_cooldowns?: CooldownDetail[];
   audit_log: OperatorAuditEntry[];
   ai_only_summary: ClosedTradesSummary;
   combined_summary: ClosedTradesSummary;
@@ -331,6 +344,7 @@ export interface QuotePreviewPayload {
   router: string;
   safety_passed: boolean;
   safety_reasons: string[];
+  cooldown?: CooldownDetail | null;
   quoted_at: string;
   expires_at: string;
 }

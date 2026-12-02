@@ -153,6 +153,8 @@ async def evaluate_conditional_orders(
                 trailing_stop_pct=prot.get("trailing_stop_pct"),
                 stop_loss_price_usd=prot.get("stop_loss_price_usd"),
                 take_profit_price_usd=prot.get("take_profit_price_usd"),
+                override_strategy_cooldown=bool(prot.get("override_strategy_cooldown", False)),
+                cooldown_overridden_reason=prot.get("cooldown_overridden_reason"),
                 entry_liquidity_usd=liq_usd,
                 target_state=FocusState.IN_POSITION.value,
             )

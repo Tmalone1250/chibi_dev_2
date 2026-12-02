@@ -288,6 +288,7 @@ export function TerminalClient() {
           <ManualOrderPanel
             watchlist={telemetry?.active_watchlist ?? []}
             openPositions={openPositions}
+            activeCooldowns={terminalState?.active_cooldowns ?? telemetry?.active_cooldowns ?? []}
             availableSol={availableSol}
             hardStopFloorPct={hardStopFloor}
             selectedPosition={selectedPosition}

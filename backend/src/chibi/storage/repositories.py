@@ -336,6 +336,13 @@ class RepositoriesMixin:
 
                 attribution = f"{entry_origin}_ENTRY / {exit_origin}_EXIT"
                 mixed_management = any(p.get("exit_origin") != raw_exit_origin for p in partials)
+                buy_reason_str = str((buy_row or {}).get("reason") or "")
+                cooldown_overridden = "COOLDOWN_OVERRIDE:" in buy_reason_str
+                cooldown_override_reason = None
+                if cooldown_overridden:
+                    idx_co = buy_reason_str.find("COOLDOWN_OVERRIDE:")
+                    seg = buy_reason_str[idx_co + len("COOLDOWN_OVERRIDE:") :]
+                    cooldown_override_reason = seg.split("]")[0].strip()
 
                 lifecycles.append(
                     {
@@ -353,6 +360,8 @@ class RepositoriesMixin:
                         "exit_category": exit_category,
                         "attribution": attribution,
                         "mixed_management": mixed_management,
+                        "cooldown_overridden": cooldown_overridden,
+                        "cooldown_override_reason": cooldown_override_reason,
                         "partial_exit_legs": [
                             {
                                 "timestamp": p["timestamp"],
@@ -413,17 +422,74 @@ class RepositoriesMixin:
         }
 
     # --- Cooldowns ---
+    @staticmethod
+    def is_strategy_cooldown_override_eligible(reason: str) -> bool:
+        """Return True for discretionary strategy cooldowns; False for mandatory safety vetoes."""
+        up = str(reason or "").strip().upper()
+        if not up:
+            return False
+        veto_prefixes = (
+            "SAFETY:",
+            "SAFETY_REJECT",
+            "E4E_SAFETY",
+            "E4E_JUPITER_IS_SUS",
+            "JUPITER_IS_SUS",
+            "RUG",
+            "HONEYPOT",
+            "FREEZE_AUTH",
+            "MINT_AUTH",
+            "SCAM",
+            "MALICIOUS",
+        )
+        return not any(up.startswith(p) or p in up for p in veto_prefixes)
+
     def set_cooldown(self, mint: str, *, minutes: float, reason: str, now: Optional[datetime] = None) -> None:
-        expires = (_now_dt(now) + timedelta(minutes=minutes)).isoformat()
+        now_dt = _now_dt(now)
+        created = now_dt.isoformat()
+        expires = (now_dt + timedelta(minutes=minutes)).isoformat()
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO cooldowns (mint, expires_at, reason)
-                VALUES (?, ?, ?)
-                ON CONFLICT (mint) DO UPDATE SET expires_at = excluded.expires_at, reason = excluded.reason
+                INSERT INTO cooldowns (mint, expires_at, reason, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (mint) DO UPDATE SET
+                    expires_at = excluded.expires_at,
+                    reason = excluded.reason,
+                    created_at = excluded.created_at
                 """,
-                [mint, expires, reason],
+                [mint, expires, reason, created],
             )
+
+    def get_cooldown_detail(self, mint: str, *, now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+        now_dt = _now_dt(now)
+        now_iso = now_dt.isoformat()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT mint, expires_at, reason, created_at FROM cooldowns WHERE mint = ? AND expires_at > ?",
+                [mint, now_iso],
+            ).fetchone()
+        if row is None:
+            return None
+        expires_at = str(row[1])
+        reason = str(row[2] or "")
+        created_at = row[3]
+        try:
+            exp_dt = datetime.fromisoformat(expires_at)
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            rem_sec = max(0.0, (exp_dt - now_dt).total_seconds())
+        except Exception:
+            rem_sec = 0.0
+        eligible = self.is_strategy_cooldown_override_eligible(reason)
+        return {
+            "mint": str(row[0]),
+            "created_at": created_at,
+            "expires_at": expires_at,
+            "reason": reason,
+            "remaining_seconds": round(rem_sec, 1),
+            "override_eligible": eligible,
+            "category": "STRATEGY" if eligible else "SAFETY_VETO",
+        }
 
     def is_on_cooldown(self, mint: str, *, now: Optional[datetime] = None) -> bool:
         now_iso = _now_dt(now).isoformat()
@@ -434,14 +500,39 @@ class RepositoriesMixin:
             ).fetchone()
             return row is not None
 
-    def get_active_cooldowns(self, *, now: Optional[datetime] = None) -> list[dict[str, str]]:
-        now_iso = _now_dt(now).isoformat()
+    def get_active_cooldowns(self, *, now: Optional[datetime] = None) -> list[dict[str, Any]]:
+        now_dt = _now_dt(now)
+        now_iso = now_dt.isoformat()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT mint, expires_at, reason FROM cooldowns WHERE expires_at > ? ORDER BY expires_at ASC",
+                "SELECT mint, expires_at, reason, created_at FROM cooldowns WHERE expires_at > ? ORDER BY expires_at ASC",
                 [now_iso],
             ).fetchall()
-            return [{"mint": r[0], "expires_at": r[1], "reason": r[2]} for r in rows]
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            expires_at = str(r[1])
+            reason = str(r[2] or "")
+            created_at = r[3]
+            try:
+                exp_dt = datetime.fromisoformat(expires_at)
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                rem_sec = max(0.0, (exp_dt - now_dt).total_seconds())
+            except Exception:
+                rem_sec = 0.0
+            eligible = self.is_strategy_cooldown_override_eligible(reason)
+            out.append(
+                {
+                    "mint": str(r[0]),
+                    "created_at": created_at,
+                    "expires_at": expires_at,
+                    "reason": reason,
+                    "remaining_seconds": round(rem_sec, 1),
+                    "override_eligible": eligible,
+                    "category": "STRATEGY" if eligible else "SAFETY_VETO",
+                }
+            )
+        return out
 
     # --- Decisions Log ---
     def log_decision(

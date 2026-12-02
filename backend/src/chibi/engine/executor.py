@@ -103,19 +103,24 @@ async def _execute_buy(
 ) -> dict[str, Any]:
     if order.strategy == "AI_DIRECTED_ENTRY" and mode != "paper":
         return {"executed": False, "reason": "AI_DIRECTED_PAPER_ONLY"}
+    if order.override_strategy_cooldown and mode != "paper":
+        return {"executed": False, "reason": "COOLDOWN_OVERRIDE_PAPER_ONLY"}
     if order.lane == "chart_slot" and order.strategy == "BREAKOUT_IGNITION":
         if not is_valid_pool_address(order.pair_address, order.mint):
             return {"executed": False, "reason": "INVALID_PINNED_POOL"}
 
-    # Optional E4E pre-execution safety check
-    if config.PRE_EXECUTION_SAFETY_TTL_SECONDS is not None and safety_gate is not None:
-        enriched = await jupiter.enrich_mints(http_client, [order.mint], force_refresh=True)
-        jmeta = enriched.get(order.mint)
-        if jmeta and jmeta.get("is_sus") is True:
-            return {"executed": False, "reason": "E4E_JUPITER_IS_SUS"}
+    # Fresh safety check: always run on manual entries (and when E4E pre-execution TTL is enabled)
+    if safety_gate is not None and (
+        order.entry_origin == "MANUAL" or config.PRE_EXECUTION_SAFETY_TTL_SECONDS is not None
+    ):
+        if config.PRE_EXECUTION_SAFETY_TTL_SECONDS is not None:
+            enriched = await jupiter.enrich_mints(http_client, [order.mint], force_refresh=True)
+            jmeta = enriched.get(order.mint)
+            if jmeta and jmeta.get("is_sus") is True:
+                return {"executed": False, "reason": "E4E_JUPITER_IS_SUS"}
         rep = await safety_gate.check_token_safety(http_client, order.mint, jup_is_sus=False)
         if not rep.passed:
-            return {"executed": False, "reason": f"E4E_SAFETY_REJECT:{','.join(rep.reasons)}"}
+            return {"executed": False, "reason": f"SAFETY_REJECT:{','.join(rep.reasons)}"}
 
     required_sol = order.amount_atomic / 1e9
     live_wallet_sol: Optional[float] = None
@@ -142,6 +147,9 @@ async def _execute_buy(
         daily_max_loss_pct=config.DAILY_MAX_LOSS_PCT,
         tx_fee_sol=config.PAPER_TX_FEE_SOL if mode == "paper" else 0.0,
         is_reentry_same_mint=order.is_reentry_same_mint,
+        is_manual_entry=(order.entry_origin == "MANUAL"),
+        override_strategy_cooldown=order.override_strategy_cooldown,
+        execution_mode=mode,
         live_wallet_sol=live_wallet_sol,
         live_min_sol_reserve=config.LIVE_MIN_SOL_RESERVE,
         live_fee_headroom_sol=config.LIVE_FEE_RESERVATION_BUFFER_SOL,
@@ -290,6 +298,10 @@ async def _execute_buy(
             reentry_count=1 if order.is_reentry_same_mint else 0,
         )
 
+        buy_reason = order.reason
+        if order.override_strategy_cooldown and order.cooldown_overridden_reason:
+            buy_reason = f"{order.reason} [COOLDOWN_OVERRIDE:{order.cooldown_overridden_reason}]"
+
         st = ledger.apply_trade_settlement(
             lane=order.lane,
             side="BUY",
@@ -312,7 +324,7 @@ async def _execute_buy(
                 "in_amount": order.amount_atomic,
                 "out_amount": out_amount,
                 "sol_value": round(required_sol, 6),
-                "reason": order.reason,
+                "reason": buy_reason,
                 "tx_signature": tx_sig,
                 "rationale": order.rationale,
                 "strategy": order.strategy,
@@ -339,7 +351,7 @@ async def _execute_buy(
             notional=round(required_sol, 6),
             price_or_value=round(required_sol, 6),
             strategy=order.strategy,
-            reason=order.reason,
+            reason=buy_reason,
             triggering_whales=",".join(order.triggering_wallets) if order.triggering_wallets else None,
             jupiter_price_impact_raw=price_impact_raw,
             pair_address=order.pair_address,

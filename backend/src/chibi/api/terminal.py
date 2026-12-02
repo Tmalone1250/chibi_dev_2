@@ -59,6 +59,7 @@ class TerminalOrderRequest(BaseModel):
     trigger_price_usd: Optional[float] = None
     trailing_pct: Optional[float] = None
     management_ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"] = "OPERATOR_MANAGED"
+    override_strategy_cooldown: bool = False
     protection: Optional[OrderProtectionConfig] = None
     idempotency_key: Optional[str] = None
 
@@ -172,6 +173,7 @@ def build_terminal_router(
             "capital": capital,
             "pending_orders": db.list_conditional_orders(active_only=False, limit=100),
             "assisted_proposals": db.list_assisted_proposals(status="PENDING", limit=25),
+            "active_cooldowns": db.get_active_cooldowns(),
             "audit_log": db.get_operator_audit_log(limit=50),
             "ai_only_summary": db.get_closed_trades_summary(ai_only=True),
             "combined_summary": db.get_closed_trades_summary(ai_only=False),
@@ -215,6 +217,7 @@ def build_terminal_router(
         dex_id = (best_pair or {}).get("dexId")
 
         safety_rep = await safety_gate.check_token_safety(http_client, mint)
+        cooldown_detail = db.get_cooldown_detail(mint, now=now_dt)
 
         if req.side == "BUY":
             sol_amt = float(req.amount_sol or 0.0)
@@ -252,6 +255,7 @@ def build_terminal_router(
                 "router": str(order_resp.get("router") or "jupiter"),
                 "safety_passed": safety_rep.passed,
                 "safety_reasons": safety_rep.reasons,
+                "cooldown": cooldown_detail,
                 "quoted_at": now_dt.isoformat(),
                 "expires_at": (now_dt + timedelta(seconds=20)).isoformat(),
             }
@@ -347,6 +351,25 @@ def build_terminal_router(
                 sol_amt = float(req.amount_sol or 0.0)
                 if sol_amt <= 0:
                     raise HTTPException(status_code=400, detail="amount_sol must be > 0")
+
+                cd = db.get_cooldown_detail(mint, now=now_dt)
+                used_cooldown_override = False
+                overridden_reason: Optional[str] = None
+                if cd is not None:
+                    if not cd["override_eligible"]:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"SAFETY_COOLDOWN_VETO: {cd['reason']} (mandatory safety veto cannot be overridden)",
+                        )
+                    if not req.override_strategy_cooldown:
+                        rem_min = max(1, int(round(cd["remaining_seconds"] / 60.0)))
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"ON_COOLDOWN: {cd['reason']} (~{rem_min}m remaining). Enable 'Override Strategy Cooldown' to authorize this manual paper entry.",
+                        )
+                    used_cooldown_override = True
+                    overridden_reason = str(cd["reason"])
+
                 _, dec_map = await jupiter.fetch_prices_in_sol(http_client, [mint])
                 decimals = int(dec_map.get(mint, 6))
                 pending = PendingOrder(
@@ -360,7 +383,11 @@ def build_terminal_router(
                     token_decimals=decimals,
                     strategy="MANUAL_MARKET",
                     reason="MANUAL_MARKET_BUY",
-                    rationale="Operator manual market BUY via CHIBI Trading Terminal",
+                    rationale=(
+                        f"Operator manual market BUY via CHIBI Trading Terminal (strategy cooldown overridden: {overridden_reason})"
+                        if used_cooldown_override
+                        else "Operator manual market BUY via CHIBI Trading Terminal"
+                    ),
                     entry_origin="MANUAL",
                     management_ownership=req.management_ownership,
                     entry_price_usd=price_usd if price_usd > 0 else None,
@@ -369,6 +396,8 @@ def build_terminal_router(
                     trailing_stop_pct=prot.trailing_stop_pct if prot else None,
                     stop_loss_price_usd=prot.stop_loss_price_usd if prot else None,
                     take_profit_price_usd=prot.take_profit_price_usd if prot else None,
+                    override_strategy_cooldown=used_cooldown_override,
+                    cooldown_overridden_reason=overridden_reason,
                     entry_liquidity_usd=liq_usd,
                     target_state=FocusState.IN_POSITION.value,
                 )
@@ -384,13 +413,24 @@ def build_terminal_router(
                 if not res.get("executed"):
                     raise HTTPException(status_code=400, detail=str(res.get("reason") or "BUY_EXECUTION_FAILED"))
                 db.log_operator_action(
-                    "MANUAL_MARKET_BUY",
+                    "MANUAL_BUY_COOLDOWN_OVERRIDE" if used_cooldown_override else "MANUAL_MARKET_BUY",
                     mint=mint,
                     order_id=res.get("tx_signature"),
-                    detail=f"BUY {sol_amt:.4f} SOL of ${symbol}",
+                    detail=(
+                        f"BUY {sol_amt:.4f} SOL of ${symbol} ({req.management_ownership}) [COOLDOWN_OVERRIDE:{overridden_reason}]"
+                        if used_cooldown_override
+                        else f"BUY {sol_amt:.4f} SOL of ${symbol} ({req.management_ownership})"
+                    ),
                     idempotency_key=idem_key,
                 )
-                return {"ok": True, "executed": True, "tx_signature": res.get("tx_signature"), "side": "BUY"}
+                return {
+                    "ok": True,
+                    "executed": True,
+                    "tx_signature": res.get("tx_signature"),
+                    "side": "BUY",
+                    "cooldown_overridden": used_cooldown_override,
+                    "cooldown_override_reason": overridden_reason,
+                }
             else:
                 st = db.get_state(now=now_dt)
                 pos, slot_name = _find_open_position(st, mint=mint)
@@ -463,6 +503,24 @@ def build_terminal_router(
             if cap["available_sol"] + 1e-9 < (sol_amt + cfg.PAPER_TX_FEE_SOL):
                 raise HTTPException(status_code=400, detail="INSUFFICIENT_AVAILABLE_SOL")
 
+            cd_lim = db.get_cooldown_detail(mint, now=now_dt)
+            lim_override = False
+            lim_override_reason: Optional[str] = None
+            if cd_lim is not None:
+                if not cd_lim["override_eligible"]:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"SAFETY_COOLDOWN_VETO: {cd_lim['reason']} (mandatory safety veto cannot be overridden)",
+                    )
+                if not req.override_strategy_cooldown:
+                    rem_min = max(1, int(round(cd_lim["remaining_seconds"] / 60.0)))
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"ON_COOLDOWN: {cd_lim['reason']} (~{rem_min}m remaining). Enable 'Override Strategy Cooldown' to authorize.",
+                    )
+                lim_override = True
+                lim_override_reason = str(cd_lim["reason"])
+
             created, is_new = db.create_conditional_order(
                 {
                     "order_id": order_id,
@@ -480,15 +538,21 @@ def build_terminal_router(
                     "protection": {
                         **(prot.model_dump() if prot else {}),
                         "management_ownership": req.management_ownership,
+                        "override_strategy_cooldown": lim_override,
+                        "cooldown_overridden_reason": lim_override_reason,
                     },
                 }
             )
             if is_new:
                 db.log_operator_action(
-                    "CREATE_LIMIT_BUY",
+                    "CREATE_LIMIT_BUY_COOLDOWN_OVERRIDE" if lim_override else "CREATE_LIMIT_BUY",
                     mint=mint,
                     order_id=created["order_id"],
-                    detail=f"LIMIT_BUY {sol_amt:.4f} SOL @ ${req.limit_price_usd:.6f}",
+                    detail=(
+                        f"LIMIT_BUY {sol_amt:.4f} SOL @ ${req.limit_price_usd:.6f} [COOLDOWN_OVERRIDE:{lim_override_reason}]"
+                        if lim_override
+                        else f"LIMIT_BUY {sol_amt:.4f} SOL @ ${req.limit_price_usd:.6f}"
+                    ),
                     idempotency_key=idem_key,
                 )
             return {"ok": True, "duplicate": not is_new, "order": created}

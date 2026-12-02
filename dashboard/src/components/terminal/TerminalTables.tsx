@@ -312,7 +312,12 @@ export function TerminalTables({
                     <tr key={t.id} className="hover:bg-slate-900/50">
                       <td className="py-2 pr-3 font-bold text-slate-200">${t.symbol}</td>
                       <td className="py-2 pr-3 font-mono text-[11px] text-cyan-300">
-                        {t.attribution || `${t.entry_origin || "AI"}_ENTRY / ${t.exit_origin || "AI"}_EXIT`}
+                        <div>{t.attribution || `${t.entry_origin || "AI"}_ENTRY / ${t.exit_origin || "AI"}_EXIT`}</div>
+                        {t.cooldown_overridden && (
+                          <span className="mt-0.5 inline-block rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.2 text-[9px] text-amber-300">
+                            COOLDOWN OVERRIDE ({t.cooldown_override_reason || "STRATEGY"})
+                          </span>
+                        )}
                       </td>
                       <td className="py-2 pr-3 font-mono text-[10px] text-slate-400">
                         {t.exit_category || "AI_DISCRETIONARY"}

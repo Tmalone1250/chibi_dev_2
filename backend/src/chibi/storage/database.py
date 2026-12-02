@@ -122,10 +122,12 @@ class AgentDatabase(RepositoriesMixin):
                 CREATE TABLE IF NOT EXISTS cooldowns (
                     mint VARCHAR PRIMARY KEY,
                     expires_at VARCHAR NOT NULL,
-                    reason VARCHAR NOT NULL
+                    reason VARCHAR NOT NULL,
+                    created_at VARCHAR
                 )
                 """
             )
+            c.execute("ALTER TABLE cooldowns ADD COLUMN IF NOT EXISTS created_at VARCHAR")
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS decisions_log (

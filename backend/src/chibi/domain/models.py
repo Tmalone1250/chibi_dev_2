@@ -143,6 +143,8 @@ class PendingOrder(BaseModel):
     trailing_stop_pct: Optional[float] = None
     stop_loss_price_usd: Optional[float] = None
     take_profit_price_usd: Optional[float] = None
+    override_strategy_cooldown: bool = False
+    cooldown_overridden_reason: Optional[str] = None
     target_state: str = FocusState.IN_POSITION.value
     apply_cooldown: bool = False
     triggering_wallets: list[str] = Field(default_factory=list)

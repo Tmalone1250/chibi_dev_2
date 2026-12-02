@@ -57,7 +57,8 @@ class _StubJupiter(JupiterClient):
 
 class _StubSafetyGate(SafetyGate):
     async def check_token_safety(self, *args: Any, **kwargs: Any) -> SafetyReport:
-        return SafetyReport(passed=True, reasons=[], checked_at=datetime.now(timezone.utc).isoformat())
+        mint = str(args[1]) if len(args) > 1 else str(kwargs.get("mint") or MINT_A)
+        return SafetyReport(mint=mint, passed=True, reasons=[], checked_at=datetime.now(timezone.utc).isoformat())
 
 
 class _StubGecko(GeckoTerminalClient):
@@ -397,4 +398,132 @@ async def test_conditional_limit_buy_and_stop_loss_awaiting_quote(tmp_path: Path
     assert db.get_conditional_order("ord-sl-1")["status"] == "AWAITING_QUOTE"
     # Position is preserved, never fabricated!
     assert len(db.get_state()["chart_positions"]) == 1
+    db.close()
+
+
+def test_strategy_cooldown_override_safety_veto_and_manual_sell_unblocked(tmp_path: Path) -> None:
+    db_path = str(tmp_path / "cooldown_override.duckdb")
+    cfg = AgentConfig(_env_file=None, EXECUTION_MODE="paper", OPERATOR_API_KEY="op-secret")
+    db = AgentDatabase(db_path=db_path, starting_sol=0.7)
+    ledger = StateLedger(db)
+    jup = _StubJupiter(cfg, quote_out=10_000_000, exit_quote_out=110_000_000)
+    http = httpx.AsyncClient(transport=_mock_dex_transport(0.001))
+    app = create_app(
+        config=cfg,
+        db=db,
+        ledger=ledger,
+        http_client=http,
+        jupiter=jup,
+        gecko=_StubGecko(cfg),
+        safety_gate=_StubSafetyGate(cfg, jup),
+    )
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer op-secret"}
+
+    # 1. Discretionary strategy cooldown (VAMP_2_STRIKES) blocks manual BUY without explicit override
+    db.set_cooldown(MINT_A, minutes=20.0, reason="VAMP_2_STRIKES")
+
+    r_quote = client.post(
+        "/api/terminal/quote",
+        headers=headers,
+        json={"side": "BUY", "mint": MINT_A, "amount_sol": 0.10},
+    )
+    assert r_quote.status_code == 200
+    cd_info = r_quote.json()["cooldown"]
+    assert cd_info["reason"] == "VAMP_2_STRIKES"
+    assert cd_info["override_eligible"] is True
+    assert cd_info["remaining_seconds"] > 0
+
+    r_blocked = client.post(
+        "/api/terminal/order",
+        headers=headers,
+        json={"side": "BUY", "order_type": "MARKET", "mint": MINT_A, "amount_sol": 0.10},
+    )
+    assert r_blocked.status_code == 400
+    assert "ON_COOLDOWN" in r_blocked.json()["detail"]
+
+    # Autonomous & live-mode reservations must never bypass strategy cooldown
+    _, auto_err = ledger.reserve_buy_slot(
+        lane="chart_slot",
+        mint=MINT_A,
+        required_sol=0.10,
+        max_lane_positions=1,
+        max_open_positions=2,
+        daily_max_loss_pct=0.25,
+        is_manual_entry=False,
+        override_strategy_cooldown=True,
+        execution_mode="paper",
+    )
+    assert auto_err == "ON_COOLDOWN"
+
+    _, live_err = ledger.reserve_buy_slot(
+        lane="chart_slot",
+        mint=MINT_A,
+        required_sol=0.10,
+        max_lane_positions=1,
+        max_open_positions=2,
+        daily_max_loss_pct=0.25,
+        is_manual_entry=True,
+        override_strategy_cooldown=True,
+        execution_mode="live",
+    )
+    assert live_err == "ON_COOLDOWN"
+
+    # 2. Explicit operator override succeeds in paper mode AND preserves AI_MANAGED ownership
+    r_ok = client.post(
+        "/api/terminal/order",
+        headers=headers,
+        json={
+            "side": "BUY",
+            "order_type": "MARKET",
+            "mint": MINT_A,
+            "amount_sol": 0.10,
+            "management_ownership": "AI_MANAGED",
+            "override_strategy_cooldown": True,
+        },
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["executed"] is True
+    assert r_ok.json()["cooldown_overridden"] is True
+    assert r_ok.json()["cooldown_override_reason"] == "VAMP_2_STRIKES"
+
+    # Global cooldown record is preserved (NOT deleted or reset)
+    assert db.is_on_cooldown(MINT_A) is True
+    # Ownership is AI_MANAGED as requested by operator
+    st = db.get_state()
+    assert st["chart_positions"][0]["management_ownership"] == "AI_MANAGED"
+    # Audit log recorded the override
+    audit = db.get_operator_audit_log(limit=5)
+    assert audit[0]["action"] == "MANUAL_BUY_COOLDOWN_OVERRIDE"
+    assert "VAMP_2_STRIKES" in audit[0]["detail"]
+
+    # 3. Manual SELL is NEVER blocked even if a SAFETY veto cooldown is placed on the mint
+    db.set_cooldown(MINT_A, minutes=60.0, reason="SAFETY:MINT_AUTH_ACTIVE")
+    r_sell = client.post(
+        "/api/terminal/order",
+        headers=headers,
+        json={"side": "SELL", "order_type": "MARKET", "mint": MINT_A, "sell_pct": 100},
+    )
+    assert r_sell.status_code == 200
+    assert r_sell.json()["executed"] is True
+
+    # Closed lifecycle attribution preserves cooldown override provenance
+    closed = db.get_recent_closed_trades(limit=5)
+    assert closed[0]["cooldown_overridden"] is True
+    assert closed[0]["cooldown_override_reason"] == "VAMP_2_STRIKES"
+
+    # 4. Mandatory SAFETY veto cooldown CANNOT be overridden even with override_strategy_cooldown=True
+    r_veto = client.post(
+        "/api/terminal/order",
+        headers=headers,
+        json={
+            "side": "BUY",
+            "order_type": "MARKET",
+            "mint": MINT_A,
+            "amount_sol": 0.10,
+            "override_strategy_cooldown": True,
+        },
+    )
+    assert r_veto.status_code == 400
+    assert "SAFETY_COOLDOWN_VETO" in r_veto.json()["detail"]
     db.close()

@@ -1,15 +1,25 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { LiveJupiterPnl, QuotePreviewPayload, WatchlistSlot } from "@/lib/types";
+import type { CooldownDetail, LiveJupiterPnl, QuotePreviewPayload, WatchlistSlot } from "@/lib/types";
 
 interface ManualOrderPanelProps {
   watchlist: WatchlistSlot[];
   openPositions: LiveJupiterPnl[];
+  activeCooldowns: CooldownDetail[];
   availableSol: number;
   hardStopFloorPct: number;
   selectedPosition: LiveJupiterPnl | null;
   onOrderSubmitted: (message: string) => void;
+}
+
+function formatRemaining(seconds?: number): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return "expiring";
+  const s = Math.ceil(seconds);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 const QUICK_BUY_AMOUNTS = [0.025, 0.05, 0.1, 0.2];
@@ -18,6 +28,7 @@ const QUICK_SELL_PCTS = [25, 50, 75, 100];
 export function ManualOrderPanel({
   watchlist,
   openPositions,
+  activeCooldowns,
   availableSol,
   hardStopFloorPct,
   selectedPosition,
@@ -34,6 +45,7 @@ export function ManualOrderPanel({
   const [triggerPriceUsd, setTriggerPriceUsd] = useState("");
   const [trailingPct, setTrailingPct] = useState("10");
   const [ownership, setOwnership] = useState<"AI_MANAGED" | "OPERATOR_MANAGED">("OPERATOR_MANAGED");
+  const [overrideCooldown, setOverrideCooldown] = useState(false);
   const [slPct, setSlPct] = useState("");
   const [tpPct, setTpPct] = useState("");
 
@@ -55,6 +67,21 @@ export function ManualOrderPanel({
       setPairAddress(selectedPosition.pair_address || "");
     }
   }, [side, selectedPosition, mint]);
+
+  // Reset override checkbox whenever mint changes (never auto-bypass!)
+  useEffect(() => {
+    setOverrideCooldown(false);
+  }, [mint]);
+
+  const activeCooldown: CooldownDetail | null =
+    side === "BUY" && mint.trim()
+      ? (quote?.cooldown && quote.cooldown.mint === mint.trim()
+          ? quote.cooldown
+          : activeCooldowns.find((c) => c.mint === mint.trim()) ?? null)
+      : null;
+
+  const isSafetyVetoCooldown = activeCooldown != null && activeCooldown.override_eligible === false;
+  const needsCooldownOverride = activeCooldown != null && activeCooldown.override_eligible !== false && !overrideCooldown;
 
   const handleSelectCandidate = (selectedMint: string) => {
     setMint(selectedMint);
@@ -139,6 +166,7 @@ export function ManualOrderPanel({
 
       if (side === "BUY") {
         body.amount_sol = Number(amountSol);
+        body.override_strategy_cooldown = overrideCooldown;
         if (orderType === "LIMIT_BUY") {
           body.limit_price_usd = Number(limitPriceUsd);
         }
@@ -486,6 +514,47 @@ export function ManualOrderPanel({
         </div>
       )}
 
+      {/* Active Cooldown Banner & Explicit Strategy Override */}
+      {activeCooldown && side === "BUY" && (
+        <div
+          className={`mb-3 rounded-xl border p-2.5 text-xs space-y-2 ${
+            isSafetyVetoCooldown
+              ? "border-rose-500/50 bg-rose-950/30 text-rose-200"
+              : "border-amber-500/40 bg-amber-950/25 text-amber-200"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold uppercase tracking-wider text-[11px]">
+              {isSafetyVetoCooldown ? "Mandatory Safety Veto" : "Strategy Cooldown Active"}
+            </span>
+            <span className="font-mono text-[10px]">
+              {formatRemaining(activeCooldown.remaining_seconds)} left
+            </span>
+          </div>
+          <div className="font-mono text-[11px] opacity-90">
+            Reason: <span className="font-semibold">{activeCooldown.reason}</span>
+          </div>
+          {isSafetyVetoCooldown ? (
+            <div className="text-[11px] text-rose-300">
+              This token is blocked by a mandatory safety veto and cannot be overridden.
+            </div>
+          ) : (
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-500/30 bg-slate-950/60 p-2">
+              <input
+                type="checkbox"
+                checked={overrideCooldown}
+                onChange={(e) => setOverrideCooldown(e.target.checked)}
+                className="mt-0.5 accent-amber-400"
+              />
+              <span className="text-[11px] text-slate-200">
+                <strong className="text-amber-300">Override Strategy Cooldown</strong> (paper-only; fresh safety &
+                quote checks remain enforced and override is audit-logged)
+              </span>
+            </label>
+          )}
+        </div>
+      )}
+
       {error && (
         <div className="mb-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-xs text-rose-300">
           {error}
@@ -507,7 +576,7 @@ export function ManualOrderPanel({
           <button
             type="button"
             onClick={() => setConfirmPending(true)}
-            disabled={!mint.trim() || submitting}
+            disabled={!mint.trim() || submitting || isSafetyVetoCooldown || needsCooldownOverride}
             className={`flex-1 rounded-xl py-2 text-xs font-bold tracking-wide transition-colors disabled:opacity-50 ${
               side === "BUY"
                 ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/50 hover:bg-emerald-500/30"
@@ -520,7 +589,7 @@ export function ManualOrderPanel({
           <button
             type="button"
             onClick={() => void handleSubmitOrder()}
-            disabled={submitting}
+            disabled={submitting || isSafetyVetoCooldown || needsCooldownOverride}
             className={`flex-1 rounded-xl py-2 text-xs font-bold tracking-wide transition-colors disabled:opacity-50 ${
               side === "BUY"
                 ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
