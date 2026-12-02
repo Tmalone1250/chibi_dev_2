@@ -52,6 +52,7 @@ class AgentConfig(BaseSettings):
     TELEMETRY_HOST: str = "127.0.0.1"
     TELEMETRY_PORT: int = 8002
     TELEMETRY_API_KEY: str = ""
+    OPERATOR_API_KEY: str = ""
     CORS_ALLOW_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     # --- Storage & Raspberry Pi Memory Guards ---

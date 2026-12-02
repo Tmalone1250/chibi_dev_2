@@ -78,10 +78,13 @@ class AgentDatabase(RepositoriesMixin):
                     triggering_wallets_json VARCHAR DEFAULT '[]',
                     whale_shadow_exit_requested BOOLEAN DEFAULT FALSE,
                     last_decision_rationale VARCHAR DEFAULT '',
+                    operating_mode VARCHAR DEFAULT 'AUTO',
                     updated_at VARCHAR NOT NULL
                 )
                 """
             )
+            # Additive migrations for existing DuckDB files (preserve all existing data!)
+            c.execute("ALTER TABLE agent_state ADD COLUMN IF NOT EXISTS operating_mode VARCHAR DEFAULT 'AUTO'")
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS trades (
@@ -106,10 +109,14 @@ class AgentDatabase(RepositoriesMixin):
                     pair_address VARCHAR,
                     dex_id VARCHAR,
                     tx_fee_sol DOUBLE,
-                    fee_status VARCHAR DEFAULT 'UNKNOWN'
+                    fee_status VARCHAR DEFAULT 'UNKNOWN',
+                    entry_origin VARCHAR DEFAULT 'AI',
+                    exit_origin VARCHAR DEFAULT 'AI'
                 )
                 """
             )
+            c.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_origin VARCHAR DEFAULT 'AI'")
+            c.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_origin VARCHAR DEFAULT 'AI'")
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS cooldowns (
@@ -350,6 +357,68 @@ class AgentDatabase(RepositoriesMixin):
                 )
                 """
             )
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conditional_orders (
+                    order_id VARCHAR PRIMARY KEY,
+                    idempotency_key VARCHAR,
+                    mint VARCHAR NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    pair_address VARCHAR,
+                    dex_id VARCHAR,
+                    side VARCHAR NOT NULL,
+                    order_type VARCHAR NOT NULL,
+                    amount_sol DOUBLE,
+                    token_amount BIGINT,
+                    sell_pct DOUBLE,
+                    trigger_price_usd DOUBLE,
+                    limit_price_usd DOUBLE,
+                    trailing_pct DOUBLE,
+                    peak_price_usd DOUBLE,
+                    reserved_sol DOUBLE DEFAULT 0.0,
+                    reserved_tokens BIGINT DEFAULT 0,
+                    status VARCHAR NOT NULL DEFAULT 'PENDING',
+                    position_opened_at VARCHAR,
+                    protection_json VARCHAR,
+                    error_detail VARCHAR,
+                    created_at VARCHAR NOT NULL,
+                    updated_at VARCHAR NOT NULL
+                )
+                """
+            )
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS assisted_proposals (
+                    proposal_id VARCHAR PRIMARY KEY,
+                    mint VARCHAR NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    pair_address VARCHAR,
+                    dex_id VARCHAR,
+                    amount_sol DOUBLE NOT NULL,
+                    strategy VARCHAR NOT NULL,
+                    confidence DOUBLE,
+                    rationale VARCHAR,
+                    status VARCHAR NOT NULL DEFAULT 'PENDING',
+                    order_json VARCHAR NOT NULL,
+                    created_at VARCHAR NOT NULL,
+                    updated_at VARCHAR NOT NULL
+                )
+                """
+            )
+            c.execute("CREATE SEQUENCE IF NOT EXISTS operator_audit_id_seq START 1")
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS operator_audit_log (
+                    id INTEGER DEFAULT nextval('operator_audit_id_seq') PRIMARY KEY,
+                    timestamp_utc VARCHAR NOT NULL,
+                    action VARCHAR NOT NULL,
+                    mint VARCHAR,
+                    order_id VARCHAR,
+                    detail VARCHAR,
+                    idempotency_key VARCHAR
+                )
+                """
+            )
 
     def _ensure_initial_state(self, *, starting_sol: float) -> None:
         now_dt = utc_now()
@@ -396,7 +465,7 @@ class AgentDatabase(RepositoriesMixin):
                        daily_reset_date, active_position_json, whale_position_json,
                        chart_positions_json, whale_positions_json, strategy,
                        triggering_wallets_json, whale_shadow_exit_requested,
-                       last_decision_rationale, updated_at
+                       last_decision_rationale, updated_at, operating_mode
                 FROM agent_state WHERE id = 1
                 """
             ).fetchone()
@@ -416,7 +485,19 @@ class AgentDatabase(RepositoriesMixin):
                 "whale_shadow_exit_requested": bool(row[11]),
                 "last_decision_rationale": row[12] or "",
                 "updated_at": row[13],
+                "operating_mode": (row[14] or "AUTO").upper(),
             }
+
+    def set_operating_mode(self, mode: str) -> str:
+        norm = mode.strip().upper()
+        if norm not in ("AUTO", "ASSISTED", "MANUAL"):
+            raise ValueError(f"Invalid operating mode: {mode}")
+        with self._lock:
+            self._conn.execute(
+                "UPDATE agent_state SET operating_mode = ?, updated_at = ? WHERE id = 1",
+                [norm, utc_now_iso()],
+            )
+        return norm
 
     def set_last_decision_rationale(self, rationale: str) -> None:
         with self._lock:

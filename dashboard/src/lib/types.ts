@@ -50,6 +50,17 @@ export interface LiveJupiterPnl {
   breakeven_armed: boolean;
   trail_armed: boolean;
   effective_hard_stop_pct?: number | null;
+  take_profit_pct?: number | null;
+  trailing_stop_pct?: number | null;
+  stop_loss_price_usd?: number | null;
+  take_profit_price_usd?: number | null;
+  token_amount?: number;
+  token_decimals?: number;
+  entry_price_usd?: number | null;
+  current_price_usd?: number | null;
+  entry_origin?: "AI" | "MANUAL" | string;
+  management_ownership?: "AI_MANAGED" | "OPERATOR_MANAGED" | string;
+  ownership_version?: number;
   entry_rationale?: string;
   entry_confidence?: number | null;
   pending_exit_reason?: string | null;
@@ -193,6 +204,11 @@ export interface ClosedTrade {
   mint: string;
   symbol: string;
   strategy: string;
+  entry_origin?: "AI" | "MANUAL" | string;
+  exit_origin?: "AI" | "MANUAL" | "PROTECTIVE" | string;
+  exit_category?: "PROTECTIVE" | "AI_DISCRETIONARY" | "MANUAL" | string;
+  attribution?: string;
+  mixed_management?: boolean;
   entry_sol: number | null;
   exit_sol: number;
   pnl_sol: number | null;
@@ -215,10 +231,148 @@ export interface ClosedTradesSummary {
   net_pnl_sol: number | null;
 }
 
+export type OperatingMode = "AUTO" | "ASSISTED" | "MANUAL";
+
+export interface ConditionalOrder {
+  order_id: string;
+  idempotency_key: string | null;
+  mint: string;
+  symbol: string;
+  pair_address: string | null;
+  dex_id: string | null;
+  side: "BUY" | "SELL" | string;
+  order_type: "LIMIT_BUY" | "LIMIT_SELL" | "STOP_LOSS" | "TAKE_PROFIT" | "TRAILING_STOP" | string;
+  amount_sol: number | null;
+  token_amount: number | null;
+  sell_pct: number | null;
+  trigger_price_usd: number | null;
+  limit_price_usd: number | null;
+  trailing_pct: number | null;
+  peak_price_usd: number | null;
+  reserved_sol: number;
+  reserved_tokens: number;
+  status: "PENDING" | "TRIGGERED" | "AWAITING_QUOTE" | "EXECUTING" | "FILLED" | "CANCELLED" | "REJECTED" | string;
+  position_opened_at: string | null;
+  protection?: Record<string, unknown>;
+  error_detail: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssistedProposal {
+  proposal_id: string;
+  mint: string;
+  symbol: string;
+  pair_address: string | null;
+  dex_id: string | null;
+  amount_sol: number;
+  strategy: string;
+  confidence: number | null;
+  rationale: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OperatorAuditEntry {
+  id: number;
+  timestamp_utc: string;
+  action: string;
+  mint: string | null;
+  order_id: string | null;
+  detail: string;
+  idempotency_key: string | null;
+}
+
+export interface TerminalStatePayload {
+  operating_mode: OperatingMode;
+  execution_mode: string;
+  capital: {
+    sol_balance: number;
+    reserved_sol: number;
+    conditional_reserved_sol: number;
+    inflight_reserved_sol: number;
+    available_sol: number;
+  };
+  pending_orders: ConditionalOrder[];
+  assisted_proposals: AssistedProposal[];
+  audit_log: OperatorAuditEntry[];
+  ai_only_summary: ClosedTradesSummary;
+  combined_summary: ClosedTradesSummary;
+  risk_floors: {
+    hard_stop_loss_pct: number;
+    max_chart_positions: number;
+    max_open_positions: number;
+    paper_tx_fee_sol: number;
+    default_trade_size_sol: number;
+  };
+}
+
+export interface QuotePreviewPayload {
+  side: "BUY" | "SELL";
+  mint: string;
+  symbol: string;
+  pair_address: string | null;
+  dex_id: string | null;
+  amount_sol?: number;
+  estimated_out_atomic?: number;
+  estimated_tokens?: number;
+  sell_token_atomic?: number;
+  sell_tokens?: number;
+  token_decimals: number;
+  estimated_sol?: number;
+  estimated_net_sol?: number;
+  price_usd: number | null;
+  liquidity_usd: number;
+  market_cap_usd: number;
+  price_impact_pct: number;
+  slippage_bps: number;
+  estimated_fee_sol: number;
+  router: string;
+  safety_passed: boolean;
+  safety_reasons: string[];
+  quoted_at: string;
+  expires_at: string;
+}
+
+export interface CandlePoint {
+  timestamp: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface TradeMarker {
+  id: number;
+  timestamp: string;
+  side: string;
+  sol_value: number;
+  pnl_sol: number | null;
+  reason: string;
+  entry_origin: string;
+  exit_origin: string;
+}
+
+export interface CandlesResponse {
+  pair_address: string;
+  timeframe: "1m" | "5m" | "15m";
+  source: string;
+  stale: boolean;
+  last_ok_at: number | null;
+  error: string | null;
+  candles: CandlePoint[];
+  trade_markers: TradeMarker[];
+}
+
 export interface TelemetryPayload {
   focus_state: FocusState;
+  operating_mode?: OperatingMode;
   execution_mode: "paper" | "live" | string;
   hunting_lane: string;
+  pending_orders_count?: number;
+  pending_proposals_count?: number;
   enabled_chart_strategies?: string[];
   ai_directed_entry_enabled?: boolean;
   active_mint: string | null;
@@ -245,6 +399,7 @@ export interface TelemetryPayload {
   decision_1_rationales?: DecisionLogEntry[];
   recent_trades: ClosedTrade[];
   closed_trades_summary?: ClosedTradesSummary;
+  ai_only_closed_trades_summary?: ClosedTradesSummary;
   active_cooldowns: Array<{ mint: string; expires_at: string; reason: string }>;
   updated_at: string;
 }

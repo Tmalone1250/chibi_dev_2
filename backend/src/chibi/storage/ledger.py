@@ -60,11 +60,35 @@ def _pos_identity_match(pos: dict[str, Any], mint: str, opened_at: Optional[str]
 
 
 def _merge_monotonic_position(existing: Optional[dict[str, Any]], incoming: dict[str, Any]) -> dict[str, Any]:
-    """Preserve whale_shadow_exit_flag and pinned pool identity monotonically."""
+    """Preserve whale_shadow_exit_flag, pinned pool identity, and newer ownership/protection monotonically."""
     merged = dict(incoming)
     if existing is not None:
         if existing.get("whale_shadow_exit_flag"):
             merged["whale_shadow_exit_flag"] = True
+        if existing.get("entry_origin") and not merged.get("entry_origin"):
+            merged["entry_origin"] = existing["entry_origin"]
+        if existing.get("entry_price_usd") and not merged.get("entry_price_usd"):
+            merged["entry_price_usd"] = existing["entry_price_usd"]
+
+        ex_ver = int(existing.get("ownership_version") or 0)
+        inc_ver = int(merged.get("ownership_version") or 0)
+        if ex_ver > inc_ver:
+            for key in (
+                "management_ownership",
+                "ownership_version",
+                "effective_hard_stop_pct",
+                "stop_loss_price_usd",
+                "take_profit_pct",
+                "take_profit_price_usd",
+                "trailing_stop_pct",
+                "breakeven_armed",
+            ):
+                if key in existing:
+                    merged[key] = existing[key]
+        else:
+            merged.setdefault("management_ownership", existing.get("management_ownership", "AI_MANAGED"))
+            merged["ownership_version"] = max(ex_ver, inc_ver)
+
         ex_pair = existing.get("pair_address")
         ex_mint = existing.get("mint") or merged.get("mint")
         if is_valid_pool_address(ex_pair, ex_mint):
@@ -80,6 +104,9 @@ def _merge_monotonic_position(existing: Optional[dict[str, Any]], incoming: dict
                 merged["pair_address"] = None
                 merged["pool_identity_status"] = "UNKNOWN"
     else:
+        merged.setdefault("entry_origin", "AI")
+        merged.setdefault("management_ownership", "AI_MANAGED")
+        merged.setdefault("ownership_version", 0)
         inc_pair = merged.get("pair_address")
         if is_valid_pool_address(inc_pair, merged.get("mint")):
             merged["pool_identity_status"] = "PINNED"
@@ -211,9 +238,19 @@ class StateLedger:
             if (live_lane_cnt + res_lane_cnt) >= max_lane_positions or total_cnt >= max_open_positions:
                 return None, "LANE_CAPACITY"
 
-            # 6. Balance & live wallet checks
-            reserved_sol = sum(r.required_sol for r in self._reservations.values()) + sum(
-                d["reserved_sol"] for d in orphan_durable
+            # 6. Balance & live wallet checks (include reserved SOL from active conditional orders)
+            cond_row = self._db._conn.execute(
+                """
+                SELECT COALESCE(SUM(reserved_sol), 0.0)
+                FROM conditional_orders
+                WHERE status IN ('PENDING', 'TRIGGERED', 'AWAITING_QUOTE', 'EXECUTING')
+                """
+            ).fetchone()
+            cond_reserved_sol = float(cond_row[0] or 0.0) if cond_row else 0.0
+            reserved_sol = (
+                sum(r.required_sol for r in self._reservations.values())
+                + sum(d["reserved_sol"] for d in orphan_durable)
+                + cond_reserved_sol
             )
             duck_avail = sol_bal - reserved_sol
 
@@ -460,6 +497,7 @@ class StateLedger:
         side: Literal["PARTIAL_SELL", "SELL"],
         opened_at: Optional[str] = None,
         caller_pos: Optional[dict[str, Any]] = None,
+        allow_repeat_partial: bool = False,
     ) -> tuple[Optional[ExitGuard], bool]:
         """Acquire idempotent exit lock. Returns (guard, duplicate_blocked)."""
         side_up = side.upper()
@@ -484,13 +522,15 @@ class StateLedger:
 
             if (
                 key in self._inflight_sells
-                or key in self._recently_closed_sells
                 or full_sell_key in self._inflight_sells
                 or full_sell_key in self._recently_closed_sells
             ):
                 return None, True
 
-            if side_up == "PARTIAL_SELL":
+            if not allow_repeat_partial and key in self._recently_closed_sells:
+                return None, True
+
+            if side_up == "PARTIAL_SELL" and not allow_repeat_partial:
                 if (db_pos and db_pos.get("partial_tp_taken")) or (
                     caller_pos and caller_pos.get("partial_tp_taken")
                 ):
@@ -506,3 +546,147 @@ class StateLedger:
             if committed:
                 self._recently_closed_sells[guard.key] = time.monotonic()
             self._inflight_sells.discard(guard.key)
+
+    def get_capital_summary(self) -> dict[str, float]:
+        """Return total SOL balance, reserved SOL (inflight + conditional), and available SOL."""
+        with self._db._lock:
+            self._prune_reservations_locked()
+            st = self._db.get_state()
+            sol_bal = float(st["sol_balance"])
+            durable_rows = self._db._conn.execute(
+                """
+                SELECT intent_id, reservation_id, reserved_sol
+                FROM order_intents
+                WHERE status IN ('PREPARED', 'SUBMITTED', 'UNRESOLVED', 'SETTLEMENT_PENDING_PERSISTENCE')
+                """
+            ).fetchall()
+            known_intent_ids = {r.intent_id for r in self._reservations.values() if r.intent_id}
+            known_res_ids = set(self._reservations.keys())
+            orphan_sol = sum(
+                float(r[2])
+                for r in durable_rows
+                if r[0] not in known_intent_ids and r[1] not in known_res_ids
+            )
+            cond_row = self._db._conn.execute(
+                """
+                SELECT COALESCE(SUM(reserved_sol), 0.0)
+                FROM conditional_orders
+                WHERE status IN ('PENDING', 'TRIGGERED', 'AWAITING_QUOTE', 'EXECUTING')
+                """
+            ).fetchone()
+            cond_sol = float(cond_row[0] or 0.0) if cond_row else 0.0
+            inflight_sol = sum(r.required_sol for r in self._reservations.values()) + orphan_sol
+            reserved_sol = round(inflight_sol + cond_sol, 6)
+            available_sol = round(max(0.0, sol_bal - reserved_sol), 6)
+            return {
+                "sol_balance": round(sol_bal, 6),
+                "reserved_sol": reserved_sol,
+                "conditional_reserved_sol": round(cond_sol, 6),
+                "inflight_reserved_sol": round(inflight_sol, 6),
+                "available_sol": available_sol,
+            }
+
+    def set_position_ownership(
+        self,
+        *,
+        mint: str,
+        ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"],
+        opened_at: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Atomically switch a position's management_ownership and increment ownership_version."""
+        target_own = str(ownership).upper()
+        if target_own not in ("AI_MANAGED", "OPERATOR_MANAGED"):
+            raise ValueError(f"Invalid management_ownership: {ownership}")
+
+        with self._db._lock:
+            st = self._db.get_state()
+            for lane_key, col_list, col_single in (
+                ("chart_positions", "chart_positions_json", "active_position_json"),
+                ("whale_positions", "whale_positions_json", "whale_position_json"),
+            ):
+                positions = list(st[lane_key])
+                for idx, pos in enumerate(positions):
+                    if _pos_identity_match(pos, mint, opened_at) and int(pos.get("token_amount") or 0) > 0:
+                        updated = dict(pos)
+                        updated["management_ownership"] = target_own
+                        updated["ownership_version"] = int(updated.get("ownership_version") or 0) + 1
+                        positions[idx] = updated
+                        first = positions[0] if positions else None
+                        self._db._conn.execute(
+                            f"""
+                            UPDATE agent_state
+                            SET {col_list} = ?, {col_single} = ?, updated_at = ?
+                            WHERE id = 1
+                            """,
+                            [json.dumps(positions), json.dumps(first) if first else None, utc_now_iso()],
+                        )
+                        return updated
+            return None
+
+    def update_position_protection(
+        self,
+        *,
+        mint: str,
+        max_hard_stop_pct: float,
+        opened_at: Optional[str] = None,
+        set_breakeven: bool = False,
+        stop_loss_pct: Optional[float] = None,
+        stop_loss_price_usd: Optional[float] = None,
+        take_profit_pct: Optional[float] = None,
+        take_profit_price_usd: Optional[float] = None,
+        trailing_stop_pct: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Atomically update a position's protection rules while preserving mandatory risk floor."""
+        with self._db._lock:
+            st = self._db.get_state()
+            for lane_key, col_list, col_single in (
+                ("chart_positions", "chart_positions_json", "active_position_json"),
+                ("whale_positions", "whale_positions_json", "whale_position_json"),
+            ):
+                positions = list(st[lane_key])
+                for idx, pos in enumerate(positions):
+                    if _pos_identity_match(pos, mint, opened_at) and int(pos.get("token_amount") or 0) > 0:
+                        updated = dict(pos)
+                        if set_breakeven:
+                            updated["breakeven_armed"] = True
+                            entry_px = updated.get("entry_price_usd")
+                            if entry_px and float(entry_px) > 0:
+                                updated["stop_loss_price_usd"] = float(entry_px)
+                        if stop_loss_pct is not None:
+                            val = float(stop_loss_pct)
+                            if val <= 0:
+                                raise ValueError("stop_loss_pct must be > 0")
+                            # Enforce mandatory system risk floor: cannot loosen beyond max_hard_stop_pct
+                            if val > float(max_hard_stop_pct):
+                                raise ValueError(
+                                    f"stop_loss_pct ({val:.2%}) cannot exceed mandatory system risk floor ({max_hard_stop_pct:.2%})"
+                                )
+                            updated["effective_hard_stop_pct"] = round(val, 4)
+                        if stop_loss_price_usd is not None:
+                            val_px = float(stop_loss_price_usd)
+                            if val_px < 0:
+                                raise ValueError("stop_loss_price_usd must be >= 0")
+                            updated["stop_loss_price_usd"] = val_px if val_px > 0 else None
+                        if take_profit_pct is not None:
+                            val_tp = float(take_profit_pct)
+                            updated["take_profit_pct"] = round(val_tp, 4) if val_tp > 0 else None
+                        if take_profit_price_usd is not None:
+                            val_tp_px = float(take_profit_price_usd)
+                            updated["take_profit_price_usd"] = val_tp_px if val_tp_px > 0 else None
+                        if trailing_stop_pct is not None:
+                            val_tr = float(trailing_stop_pct)
+                            updated["trailing_stop_pct"] = round(val_tr, 4) if val_tr > 0 else None
+
+                        updated["ownership_version"] = int(updated.get("ownership_version") or 0) + 1
+                        positions[idx] = updated
+                        first = positions[0] if positions else None
+                        self._db._conn.execute(
+                            f"""
+                            UPDATE agent_state
+                            SET {col_list} = ?, {col_single} = ?, updated_at = ?
+                            WHERE id = 1
+                            """,
+                            [json.dumps(positions), json.dumps(first) if first else None, utc_now_iso()],
+                        )
+                        return updated
+            return None

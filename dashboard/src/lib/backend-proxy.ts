@@ -19,7 +19,8 @@ export type ProxyErrorCode =
   | "UPSTREAM_UNAUTHORIZED"
   | "UPSTREAM_HTTP_ERROR"
   | "INVALID_JSON"
-  | "INVALID_SCHEMA";
+  | "INVALID_SCHEMA"
+  | "CSRF_REJECTED";
 
 export class ProxyConfigError extends Error {
   readonly code: "MISSING_CONFIG" | "INVALID_CONFIG";
@@ -275,4 +276,144 @@ export async function proxyBackendCsv(
       503,
     );
   }
+}
+
+export function isSameOriginMutation(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+    return true;
+  }
+  const host = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "").trim().toLowerCase();
+  const originHeader = (req.headers.get("origin") || "").trim();
+  const refererHeader = (req.headers.get("referer") || "").trim();
+
+  if (!host) {
+    return true;
+  }
+  if (originHeader) {
+    try {
+      const originUrl = new URL(originHeader);
+      return originUrl.host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  if (refererHeader) {
+    try {
+      const refUrl = new URL(refererHeader);
+      return refUrl.host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  // Allow same-origin server-side/CLI calls with no Origin/Referer only when Fetch-Site is not cross-site
+  const secFetchSite = (req.headers.get("sec-fetch-site") || "").trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return false;
+  }
+  return true;
+}
+
+export async function proxyOperatorJson(
+  req: Request,
+  path: string,
+  options?: {
+    method?: "GET" | "POST" | "PATCH" | "DELETE";
+    search?: string;
+    timeoutMs?: number;
+  },
+): Promise<Response> {
+  const method = (options?.method ?? req.method.toUpperCase()) as "GET" | "POST" | "PATCH" | "DELETE";
+
+  if (!isSameOriginMutation(req)) {
+    return errorResponse("CSRF_REJECTED", "Cross-origin operator mutation rejected.", 403);
+  }
+
+  let origin: URL;
+  try {
+    origin = resolveBackendOrigin();
+  } catch (err) {
+    if (err instanceof ProxyConfigError) {
+      return errorResponse(err.code, err.message, 503);
+    }
+    return errorResponse("INVALID_CONFIG", "Invalid backend configuration.", 503);
+  }
+
+  const target = new URL(path, origin);
+  if (options?.search) {
+    target.search = options.search;
+  }
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  const opKey = (process.env.OPERATOR_API_KEY || process.env.BACKEND_API_KEY || "").trim();
+  if (opKey) {
+    headers.Authorization = `Bearer ${opKey}`;
+    headers["X-Operator-Key"] = opKey;
+  }
+  const idemKey = (req.headers.get("x-idempotency-key") || "").trim();
+  if (idemKey) {
+    headers["X-Idempotency-Key"] = idemKey;
+  }
+
+  let bodyText: string | undefined;
+  if (method === "POST" || method === "PATCH") {
+    try {
+      const raw = await req.text();
+      if (raw.trim()) {
+        bodyText = raw;
+        headers["Content-Type"] = "application/json";
+      }
+    } catch {
+      bodyText = undefined;
+    }
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(target.href, {
+      method,
+      headers,
+      body: bodyText,
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(options?.timeoutMs ?? Math.max(resolveTimeoutMs(), 12000)),
+    });
+  } catch (err) {
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError");
+    return errorResponse(
+      isTimeout ? "TIMEOUT" : "UPSTREAM_UNREACHABLE",
+      isTimeout ? "Operator backend request timed out." : "Operator backend service is unreachable.",
+      503,
+    );
+  }
+
+  let parsed: unknown = null;
+  try {
+    parsed = await upstream.json();
+  } catch {
+    parsed = null;
+  }
+
+  if (!upstream.ok) {
+    const detail =
+      parsed && typeof parsed === "object" && "detail" in parsed && typeof (parsed as Record<string, unknown>).detail === "string"
+        ? String((parsed as Record<string, unknown>).detail)
+        : `Backend returned HTTP ${upstream.status}.`;
+    const code: ProxyErrorCode =
+      upstream.status === 401 || upstream.status === 403 ? "UPSTREAM_UNAUTHORIZED" : "UPSTREAM_HTTP_ERROR";
+    return errorResponse(code, detail, upstream.status >= 500 ? 502 : upstream.status);
+  }
+
+  if (parsed === null) {
+    return errorResponse("INVALID_JSON", "Backend returned invalid JSON.", 502);
+  }
+
+  return Response.json(parsed, {
+    status: 200,
+    headers: NO_STORE_HEADERS,
+  });
 }

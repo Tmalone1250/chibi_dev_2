@@ -22,8 +22,231 @@ from chibi.strategies.chart_exits import (
     evaluate_chart_exit,
 )
 from chibi.strategies.leg2_predictor import compute_leg2_score
+from chibi.strategies.safety_gate import SafetyGate
 
 logger = logging.getLogger("chibi.engine.monitor")
+
+
+def _extract_pair_price_usd(
+    pairs: list[dict[str, Any]],
+    *,
+    mint: str,
+    pair_address: Optional[str],
+) -> tuple[Optional[float], Optional[dict[str, Any]]]:
+    pinned, status = select_pinned_dexscreener_pair(pairs, mint=mint, pair_address=pair_address)
+    chosen = pinned if (pinned and status in ("MATCHED", "INCOMPLETE_DATA")) else None
+    if chosen is None:
+        matching = [
+            p
+            for p in pairs
+            if str((p.get("baseToken") or {}).get("address") or "") == mint
+            and float((p.get("priceUsd") or 0) or 0) > 0
+        ]
+        if matching:
+            matching.sort(key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0.0), reverse=True)
+            chosen = matching[0]
+    if chosen is None:
+        return None, None
+    try:
+        px = float(chosen.get("priceUsd") or 0.0)
+        return (px if px > 0 else None), chosen
+    except (TypeError, ValueError):
+        return None, chosen
+
+
+async def evaluate_conditional_orders(
+    *,
+    conditional_orders: list[dict[str, Any]],
+    pairs: list[dict[str, Any]],
+    config: AgentConfig,
+    db: AgentDatabase,
+    ledger: StateLedger,
+    http_client: httpx.AsyncClient,
+    jupiter: JupiterClient,
+    safety_gate: Optional[SafetyGate] = None,
+) -> list[dict[str, Any]]:
+    """Evaluate active paper conditional/limit orders against fresh market prices."""
+    if config.EXECUTION_MODE != "paper" or not conditional_orders:
+        return []
+
+    from chibi.engine.executor import execute_pending_order
+
+    results: list[dict[str, Any]] = []
+    st = db.get_state()
+    open_positions = [p for p in (st["chart_positions"] or []) if int(p.get("token_amount") or 0) > 0]
+
+    for cond in conditional_orders:
+        order_id = cond["order_id"]
+        status = str(cond.get("status") or "PENDING").upper()
+        if status not in ("PENDING", "TRIGGERED", "AWAITING_QUOTE"):
+            continue
+
+        mint = cond["mint"]
+        side = str(cond["side"]).upper()
+        order_type = str(cond["order_type"]).upper()
+        price_usd, chosen_pair = _extract_pair_price_usd(
+            pairs, mint=mint, pair_address=cond.get("pair_address")
+        )
+        if price_usd is None or price_usd <= 0:
+            continue
+
+        triggered = status in ("TRIGGERED", "AWAITING_QUOTE")
+        if not triggered:
+            if order_type == "LIMIT_BUY":
+                lim = cond.get("limit_price_usd")
+                if lim is not None and price_usd <= float(lim):
+                    triggered = True
+            elif order_type == "LIMIT_SELL":
+                lim = cond.get("limit_price_usd")
+                if lim is not None and price_usd >= float(lim):
+                    triggered = True
+            elif order_type == "STOP_LOSS":
+                trig = cond.get("trigger_price_usd")
+                if trig is not None and price_usd <= float(trig):
+                    triggered = True
+            elif order_type == "TAKE_PROFIT":
+                trig = cond.get("trigger_price_usd")
+                if trig is not None and price_usd >= float(trig):
+                    triggered = True
+            elif order_type == "TRAILING_STOP":
+                trail_pct = float(cond.get("trailing_pct") or 0.0)
+                if trail_pct > 0:
+                    prev_peak = float(cond.get("peak_price_usd") or price_usd)
+                    new_peak = max(prev_peak, price_usd)
+                    if new_peak != prev_peak or cond.get("peak_price_usd") is None:
+                        db.update_conditional_order(order_id, peak_price_usd=new_peak)
+                    pullback_pct = ((new_peak - price_usd) / new_peak) * 100.0 if new_peak > 0 else 0.0
+                    if pullback_pct >= trail_pct:
+                        triggered = True
+
+        if not triggered:
+            continue
+
+        db.update_conditional_order(order_id, status="TRIGGERED")
+
+        if side == "BUY":
+            amount_sol = float(cond.get("amount_sol") or 0.0)
+            if amount_sol <= 0:
+                db.update_conditional_order(order_id, status="REJECTED", reserved_sol=0.0, error_detail="INVALID_AMOUNT")
+                continue
+            prot = cond.get("protection") or {}
+            # Temporarily clear conditional reserved_sol while executing so ledger does not double-count
+            orig_reserved_sol = float(cond.get("reserved_sol") or amount_sol)
+            db.update_conditional_order(order_id, status="EXECUTING", reserved_sol=0.0)
+            liq_usd = float(((chosen_pair or {}).get("liquidity") or {}).get("usd") or 0.0)
+            pending = PendingOrder(
+                lane="chart_slot",
+                side="BUY",
+                mint=mint,
+                symbol=str(cond.get("symbol") or mint[:6]),
+                pair_address=cond.get("pair_address") or (chosen_pair or {}).get("pairAddress"),
+                dex_id=cond.get("dex_id") or (chosen_pair or {}).get("dexId"),
+                amount_atomic=int(round(amount_sol * 1e9)),
+                strategy="MANUAL_LIMIT",
+                reason=f"CONDITIONAL_{order_type}",
+                rationale=f"Triggered {order_type} @ ${price_usd:.6f}",
+                entry_origin="MANUAL",
+                management_ownership=str(prot.get("management_ownership") or "OPERATOR_MANAGED").upper(),  # type: ignore[arg-type]
+                entry_price_usd=price_usd,
+                stop_loss_pct=prot.get("stop_loss_pct"),
+                take_profit_pct=prot.get("take_profit_pct"),
+                trailing_stop_pct=prot.get("trailing_stop_pct"),
+                stop_loss_price_usd=prot.get("stop_loss_price_usd"),
+                take_profit_price_usd=prot.get("take_profit_price_usd"),
+                entry_liquidity_usd=liq_usd,
+                target_state=FocusState.IN_POSITION.value,
+            )
+            res = await execute_pending_order(
+                pending,
+                config=config,
+                db=db,
+                ledger=ledger,
+                http_client=http_client,
+                jupiter=jupiter,
+                safety_gate=safety_gate,
+            )
+            if res.get("executed"):
+                db.update_conditional_order(order_id, status="FILLED", reserved_sol=0.0, error_detail=None)
+                db.log_operator_action("CONDITIONAL_FILLED", mint=mint, order_id=order_id, detail=f"{order_type} BUY @ ${price_usd:.6f}")
+            elif res.get("reason") in ("SWAP_QUOTE_FAILED", "PAPER_EXIT_QUOTE_UNAVAILABLE"):
+                db.update_conditional_order(
+                    order_id, status="AWAITING_QUOTE", reserved_sol=orig_reserved_sol, error_detail=str(res.get("reason"))
+                )
+            else:
+                db.update_conditional_order(
+                    order_id, status="REJECTED", reserved_sol=0.0, error_detail=str(res.get("reason") or "EXECUTION_FAILED")
+                )
+            results.append({"order_id": order_id, **res})
+        else:
+            # SELL conditional order (LIMIT_SELL, STOP_LOSS, TAKE_PROFIT, TRAILING_STOP)
+            pos = next(
+                (
+                    p
+                    for p in open_positions
+                    if p.get("mint") == mint
+                    and (not cond.get("position_opened_at") or p.get("opened_at") == cond.get("position_opened_at"))
+                ),
+                None,
+            )
+            if pos is None or int(pos.get("token_amount") or 0) <= 0:
+                db.update_conditional_order(
+                    order_id, status="CANCELLED", reserved_tokens=0, error_detail="POSITION_NOT_FOUND"
+                )
+                continue
+
+            rem_tokens = int(pos["token_amount"])
+            sell_pct = cond.get("sell_pct")
+            req_tokens = int(cond.get("token_amount") or 0)
+            if sell_pct is not None and float(sell_pct) > 0:
+                sell_tokens = rem_tokens if float(sell_pct) >= 99.9 else max(1, int(rem_tokens * (float(sell_pct) / 100.0)))
+            elif req_tokens > 0:
+                sell_tokens = min(rem_tokens, req_tokens)
+            else:
+                sell_tokens = rem_tokens
+
+            is_full = sell_tokens >= rem_tokens
+            db.update_conditional_order(order_id, status="EXECUTING")
+            exit_origin = "PROTECTIVE" if order_type in ("STOP_LOSS", "TRAILING_STOP") else "MANUAL"
+            pending = PendingOrder(
+                lane="chart_slot",
+                side="SELL" if is_full else "PARTIAL_SELL",
+                mint=mint,
+                symbol=str(pos.get("symbol") or cond.get("symbol") or mint[:6]),
+                pair_address=pos.get("pair_address"),
+                dex_id=pos.get("dex_id"),
+                amount_atomic=sell_tokens,
+                token_decimals=int(pos.get("token_decimals") or 6),
+                strategy=str(pos.get("strategy") or "MANUAL_LIMIT"),
+                reason=f"CONDITIONAL_{order_type}",
+                rationale=f"Triggered {order_type} @ ${price_usd:.6f}",
+                entry_origin=str(pos.get("entry_origin") or "AI").upper(),  # type: ignore[arg-type]
+                exit_origin=exit_origin,  # type: ignore[arg-type]
+                target_state=FocusState.SCANNING.value if is_full else FocusState.IN_POSITION.value,
+                apply_cooldown=False,
+                opened_at=pos.get("opened_at"),
+                entry_liquidity_usd=float(pos.get("entry_liquidity_usd") or 0.0),
+            )
+            res = await execute_pending_order(
+                pending,
+                config=config,
+                db=db,
+                ledger=ledger,
+                http_client=http_client,
+                jupiter=jupiter,
+                safety_gate=safety_gate,
+            )
+            if res.get("executed"):
+                db.update_conditional_order(order_id, status="FILLED", reserved_tokens=0, error_detail=None)
+                db.log_operator_action("CONDITIONAL_FILLED", mint=mint, order_id=order_id, detail=f"{order_type} SELL @ ${price_usd:.6f}")
+            elif res.get("reason") == "PAPER_EXIT_QUOTE_UNAVAILABLE":
+                db.update_conditional_order(order_id, status="AWAITING_QUOTE", error_detail="PAPER_EXIT_QUOTE_UNAVAILABLE")
+            else:
+                db.update_conditional_order(
+                    order_id, status="REJECTED", reserved_tokens=0, error_detail=str(res.get("reason") or "EXECUTION_FAILED")
+                )
+            results.append({"order_id": order_id, **res})
+
+    return results
 
 
 def is_position_assessment_due(
@@ -143,24 +366,48 @@ async def run_position_monitor_node(
     http_client: httpx.AsyncClient,
     jupiter: JupiterClient,
     decision_client: GeminiDecisionClient,
+    safety_gate: Optional[SafetyGate] = None,
 ) -> dict[str, Any]:
-    """Monitor open Chart positions: deterministic protection ALWAYS runs first, then paper-only AI assessment."""
+    """Monitor open Chart positions & conditional orders: deterministic protection ALWAYS runs first, then paper-only AI assessment."""
     now_dt = utc_now()
     st = db.get_state(now=now_dt)
     chart_positions = [dict(p) for p in (st["chart_positions"] or [])]
-    if not chart_positions:
+    active_cond = db.list_conditional_orders(active_only=True)
+    if not chart_positions and not active_cond:
         if st["focus_state"] != FocusState.SCANNING.value:
             db.set_focus_state(FocusState.SCANNING.value)
         return {"focus_state": FocusState.SCANNING.value, "chart_positions": [], "pending_order": None}
 
-    mints = list(dict.fromkeys(p["mint"] for p in chart_positions if p.get("mint")))
-    prices_sol, _ = await jupiter.fetch_prices_in_sol(http_client, mints)
-    pairs = await fetch_dexscreener_pairs_batched(http_client, config, mints)
+    mints = list(
+        dict.fromkeys(
+            [p["mint"] for p in chart_positions if p.get("mint")]
+            + [c["mint"] for c in active_cond if c.get("mint")]
+        )
+    )
+    prices_sol, _ = await jupiter.fetch_prices_in_sol(http_client, mints) if mints else ({}, {})
+    pairs = await fetch_dexscreener_pairs_batched(http_client, config, mints) if mints else []
+
+    if active_cond and config.EXECUTION_MODE == "paper":
+        await evaluate_conditional_orders(
+            conditional_orders=active_cond,
+            pairs=pairs,
+            config=config,
+            db=db,
+            ledger=ledger,
+            http_client=http_client,
+            jupiter=jupiter,
+            safety_gate=safety_gate,
+        )
+        # Re-read state after any conditional order settlements
+        st = db.get_state(now=now_dt)
+        chart_positions = [dict(p) for p in (st["chart_positions"] or [])]
+        if not chart_positions:
+            return {"focus_state": st["focus_state"], "chart_positions": [], "pending_order": None}
 
     exit_candidates: list[tuple[int, int, PendingOrder]] = []
     reentry_order: Optional[PendingOrder] = None
     surviving_positions: list[dict[str, Any]] = []
-    due_ai_contexts: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    due_ai_contexts: list[tuple[int, dict[str, Any], dict[str, Any], int]] = []
 
     for idx, pos in enumerate(chart_positions):
         mint = pos["mint"]
@@ -172,6 +419,7 @@ async def run_position_monitor_node(
             if pinned_pair and pin_status in ("MATCHED", "INCOMPLETE_DATA")
             else None
         )
+        curr_price_usd, _ = _extract_pair_price_usd(pairs, mint=mint, pair_address=pos.get("pair_address"))
         flow_available = pinned_pair is not None and pin_status == "MATCHED"
         m5 = ((pinned_pair or {}).get("txns") or {}).get("m5") or {}
         buys_5m = int(m5.get("buys") or 0) if flow_available else None
@@ -197,6 +445,7 @@ async def run_position_monitor_node(
                 flow_available=flow_available,
                 config=config,
                 now_dt=now_dt,
+                current_price_usd=curr_price_usd,
             )
             surviving_positions.append(pos)
 
@@ -305,7 +554,7 @@ async def run_position_monitor_node(
                         "entry_confidence": pos.get("entry_confidence"),
                         "entry_rationale": pos.get("entry_rationale") or "",
                     }
-                    due_ai_contexts.append((idx, pos, ctx))
+                    due_ai_contexts.append((idx, pos, ctx, int(pos.get("ownership_version") or 0)))
             continue
 
         # Case B: WATCHING_REENTRY (token_amount == 0, watch_started_at set)
@@ -407,20 +656,21 @@ async def run_position_monitor_node(
     # 4. Run batched AI position assessments ONLY if no higher-priority deterministic exit already queued
     if due_ai_contexts and not exit_candidates and config.is_ai_position_manager_active():
         assessments = await decision_client.evaluate_positions_batch(
-            [ctx for _, _, ctx in due_ai_contexts],
+            [ctx for _, _, ctx, _ in due_ai_contexts],
             config=config,
         )
-        # Re-read live DB open positions so we reject assessments for already-closed positions
-        live_open_keys = {
-            f"{p.get('mint')}:{p.get('opened_at')}"
+        # Re-read live DB open positions so we serialize against closed positions & Take Control ownership changes
+        live_open_by_key = {
+            f"{p.get('mint')}:{p.get('opened_at')}": p
             for p in (db.get_state(now=now_dt)["chart_positions"] or [])
             if int(p.get("token_amount") or 0) > 0
         }
         now_post = utc_now()
 
-        for idx, pos, ctx in due_ai_contexts:
+        for idx, pos, ctx, pre_ownership_ver in due_ai_contexts:
             key = f"{pos['mint']}:{pos.get('opened_at', '')}"
-            if key not in live_open_keys:
+            live_pos = live_open_by_key.get(key)
+            if live_pos is None:
                 continue
             assess = assessments.get(key)
             if assess is None:
@@ -441,7 +691,17 @@ async def run_position_monitor_node(
             pos["last_ai_assessment"] = assess.model_dump()
             entry_reason = f"POSITION_{assess.action}"
 
-            if assess.action == "PROTECT" and assess.source in ("gemini_live", "deterministic_fallback"):
+            live_ownership = str(live_pos.get("management_ownership") or "AI_MANAGED").upper()
+            live_ver = int(live_pos.get("ownership_version") or 0)
+            ownership_blocks_action = live_ownership == "OPERATOR_MANAGED" or live_ver != pre_ownership_ver
+
+            if ownership_blocks_action:
+                entry_reason = (
+                    f"ADVISORY_{assess.action} (OPERATOR_MANAGED)"
+                    if live_ownership == "OPERATOR_MANAGED"
+                    else f"STALE_OWNERSHIP_VERSION ({pre_ownership_ver}->{live_ver})"
+                )
+            elif assess.action == "PROTECT" and assess.source in ("gemini_live", "deterministic_fallback"):
                 # PROTECT may ONLY tighten existing protection, never loosen it
                 cur_sl = (
                     min(config.HARD_STOP_LOSS_PCT, float(pos["effective_hard_stop_pct"]))
@@ -476,6 +736,8 @@ async def run_position_monitor_node(
                             strategy=str(pos.get("strategy") or "AI_DIRECTED_ENTRY"),
                             reason=entry_reason,
                             rationale=assess.rationale,
+                            entry_origin=str(pos.get("entry_origin") or "AI").upper(),  # type: ignore[arg-type]
+                            exit_origin="AI",
                             target_state=FocusState.SCANNING.value,
                             apply_cooldown=True,
                             opened_at=pos.get("opened_at"),

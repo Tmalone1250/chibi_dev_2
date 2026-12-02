@@ -188,8 +188,9 @@ class RepositoriesMixin:
                 timestamp, mode, side, mint, symbol, in_amount, out_amount,
                 sol_value, pnl_sol, pnl_pct, reason, tx_signature, rationale,
                 strategy, triggering_wallets_json, opened_at,
-                jupiter_price_impact_raw, pair_address, dex_id, tx_fee_sol, fee_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                jupiter_price_impact_raw, pair_address, dex_id, tx_fee_sol, fee_status,
+                entry_origin, exit_origin
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 row.get("timestamp") or _now_dt().isoformat(),
@@ -213,6 +214,8 @@ class RepositoriesMixin:
                 row.get("dex_id"),
                 row.get("tx_fee_sol"),
                 row.get("fee_status", "UNKNOWN"),
+                str(row.get("entry_origin") or "AI").upper(),
+                str(row.get("exit_origin") or "AI").upper(),
             ],
         )
 
@@ -227,7 +230,8 @@ class RepositoriesMixin:
                 SELECT id, timestamp, mode, side, mint, symbol, in_amount, out_amount,
                        sol_value, pnl_sol, pnl_pct, reason, tx_signature, rationale,
                        strategy, triggering_wallets_json, opened_at,
-                       jupiter_price_impact_raw, pair_address, dex_id, tx_fee_sol, fee_status
+                       jupiter_price_impact_raw, pair_address, dex_id, tx_fee_sol, fee_status,
+                       entry_origin, exit_origin
                 FROM trades
                 ORDER BY id ASC
                 """
@@ -262,6 +266,8 @@ class RepositoriesMixin:
                 "dex_id": r[19],
                 "tx_fee_sol": float(r[20]) if r[20] is not None else None,
                 "fee_status": r[21] or "UNKNOWN",
+                "entry_origin": (r[22] or "AI").upper(),
+                "exit_origin": (r[23] or "AI").upper(),
             }
             key = (item["mint"], item["opened_at"])
             side = item["side"].upper()
@@ -313,6 +319,24 @@ class RepositoriesMixin:
                 except Exception:
                     pass
 
+                entry_origin = (buy_row.get("entry_origin") if buy_row else None) or item.get("entry_origin") or "AI"
+                raw_exit_origin = item.get("exit_origin") or "AI"
+                reason_up = str(item["reason"] or "").upper()
+                if raw_exit_origin == "MANUAL" or reason_up.startswith("MANUAL_") or reason_up.startswith("OPERATOR_"):
+                    exit_origin = "MANUAL"
+                    exit_category = "MANUAL"
+                elif raw_exit_origin == "PROTECTIVE" or any(
+                    k in reason_up for k in ("HARD_STOP", "EXODUS", "STOP_LOSS", "BREAKEVEN", "TRAILING")
+                ):
+                    exit_origin = "AI"
+                    exit_category = "PROTECTIVE"
+                else:
+                    exit_origin = "AI"
+                    exit_category = "AI_DISCRETIONARY"
+
+                attribution = f"{entry_origin}_ENTRY / {exit_origin}_EXIT"
+                mixed_management = any(p.get("exit_origin") != raw_exit_origin for p in partials)
+
                 lifecycles.append(
                     {
                         "id": item["id"],
@@ -324,6 +348,21 @@ class RepositoriesMixin:
                         "symbol": item["symbol"],
                         "strategy": item["strategy"],
                         "triggering_wallets": item["triggering_wallets"],
+                        "entry_origin": entry_origin,
+                        "exit_origin": exit_origin,
+                        "exit_category": exit_category,
+                        "attribution": attribution,
+                        "mixed_management": mixed_management,
+                        "partial_exit_legs": [
+                            {
+                                "timestamp": p["timestamp"],
+                                "sol_value": p["sol_value"],
+                                "pnl_sol": p["pnl_sol"],
+                                "reason": p["reason"],
+                                "exit_origin": p.get("exit_origin", "AI"),
+                            }
+                            for p in partials
+                        ],
                         "entry_sol": round(entry_sol, 6) if entry_sol is not None else None,
                         "exit_sol": round(exit_sol, 6),
                         "sol_value": round(exit_sol, 6),
@@ -345,8 +384,16 @@ class RepositoriesMixin:
     def get_recent_closed_trades(self, limit: int = 100) -> list[dict[str, Any]]:
         return self._build_closed_lifecycles(limit=limit)
 
-    def get_closed_trades_summary(self) -> dict[str, Any]:
+    def get_closed_trades_summary(self, *, ai_only: bool = False) -> dict[str, Any]:
         all_closed = self._build_closed_lifecycles(limit=10000)
+        if ai_only:
+            all_closed = [
+                t
+                for t in all_closed
+                if t.get("entry_origin") == "AI"
+                and t.get("exit_origin") == "AI"
+                and not t.get("mixed_management")
+            ]
         known = [t for t in all_closed if t["net_pnl_known"] and t["pnl_sol"] is not None]
         unknown_cnt = len(all_closed) - len(known)
         wins = sum(1 for t in known if t["pnl_sol"] > 0)
@@ -362,6 +409,7 @@ class RepositoriesMixin:
             "win_rate_pct": win_rate,
             "win_rate_basis": "known_net_pnl" if known else "unknown",
             "net_pnl_sol": net_pnl,
+            "scope": "ai_only" if ai_only else "combined",
         }
 
     # --- Cooldowns ---
@@ -1196,3 +1244,468 @@ class RepositoriesMixin:
                 [limit],
             ).fetchall()
             return [dict(zip(OUTCOME_COLUMNS, r)) for r in rows]
+
+    def get_trades_for_mint(self, mint: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, timestamp, side, mint, symbol, in_amount, out_amount,
+                       sol_value, pnl_sol, pnl_pct, reason, strategy,
+                       entry_origin, exit_origin
+                FROM trades
+                WHERE mint = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                [mint, limit],
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for r in rows:
+            result.append(
+                {
+                    "id": r[0],
+                    "timestamp": r[1],
+                    "side": r[2],
+                    "mint": r[3],
+                    "symbol": r[4],
+                    "in_amount": int(r[5] or 0),
+                    "out_amount": int(r[6] or 0),
+                    "sol_value": float(r[7] or 0.0),
+                    "pnl_sol": float(r[8]) if r[8] is not None else None,
+                    "pnl_pct": float(r[9]) if r[9] is not None else None,
+                    "reason": r[10] or "",
+                    "strategy": r[11] or "",
+                    "entry_origin": (r[12] or "AI").upper(),
+                    "exit_origin": (r[13] or "AI").upper(),
+                }
+            )
+        result.reverse()
+        return result
+
+    # --- Conditional / Limit Orders ---
+    _CONDITIONAL_ORDER_COLS: tuple[str, ...] = (
+        "order_id",
+        "idempotency_key",
+        "mint",
+        "symbol",
+        "pair_address",
+        "dex_id",
+        "side",
+        "order_type",
+        "amount_sol",
+        "token_amount",
+        "sell_pct",
+        "trigger_price_usd",
+        "limit_price_usd",
+        "trailing_pct",
+        "peak_price_usd",
+        "reserved_sol",
+        "reserved_tokens",
+        "status",
+        "position_opened_at",
+        "protection_json",
+        "error_detail",
+        "created_at",
+        "updated_at",
+    )
+
+    def _row_to_conditional_order(self, row: tuple[Any, ...]) -> dict[str, Any]:
+        d = dict(zip(self._CONDITIONAL_ORDER_COLS, row))
+        prot = d.pop("protection_json", None)
+        d["protection"] = json.loads(prot) if prot else {}
+        return d
+
+    def create_conditional_order(self, order: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        """Insert a conditional/limit order. Returns (order_dict, created_new)."""
+        now_iso = _now_dt().isoformat()
+        idem_key = order.get("idempotency_key")
+        with self._lock:
+            if idem_key:
+                existing = self._conn.execute(
+                    f"SELECT {', '.join(self._CONDITIONAL_ORDER_COLS)} FROM conditional_orders WHERE idempotency_key = ?",
+                    [idem_key],
+                ).fetchone()
+                if existing is not None:
+                    return self._row_to_conditional_order(existing), False
+
+            prot_json = json.dumps(order.get("protection") or {})
+            values = [
+                order["order_id"],
+                idem_key,
+                order["mint"],
+                order.get("symbol") or order["mint"][:6],
+                order.get("pair_address"),
+                order.get("dex_id"),
+                str(order["side"]).upper(),
+                str(order["order_type"]).upper(),
+                float(order["amount_sol"]) if order.get("amount_sol") is not None else None,
+                int(order["token_amount"]) if order.get("token_amount") is not None else None,
+                float(order["sell_pct"]) if order.get("sell_pct") is not None else None,
+                float(order["trigger_price_usd"]) if order.get("trigger_price_usd") is not None else None,
+                float(order["limit_price_usd"]) if order.get("limit_price_usd") is not None else None,
+                float(order["trailing_pct"]) if order.get("trailing_pct") is not None else None,
+                float(order["peak_price_usd"]) if order.get("peak_price_usd") is not None else None,
+                float(order.get("reserved_sol") or 0.0),
+                int(order.get("reserved_tokens") or 0),
+                str(order.get("status") or "PENDING").upper(),
+                order.get("position_opened_at"),
+                prot_json,
+                order.get("error_detail"),
+                order.get("created_at") or now_iso,
+                now_iso,
+            ]
+            placeholders = ", ".join("?" for _ in self._CONDITIONAL_ORDER_COLS)
+            self._conn.execute(
+                f"INSERT INTO conditional_orders ({', '.join(self._CONDITIONAL_ORDER_COLS)}) VALUES ({placeholders})",
+                values,
+            )
+            row = self._conn.execute(
+                f"SELECT {', '.join(self._CONDITIONAL_ORDER_COLS)} FROM conditional_orders WHERE order_id = ?",
+                [order["order_id"]],
+            ).fetchone()
+            assert row is not None
+            return self._row_to_conditional_order(row), True
+
+    def get_conditional_order(self, order_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {', '.join(self._CONDITIONAL_ORDER_COLS)} FROM conditional_orders WHERE order_id = ?",
+                [order_id],
+            ).fetchone()
+            return self._row_to_conditional_order(row) if row is not None else None
+
+    def list_conditional_orders(
+        self,
+        *,
+        active_only: bool = False,
+        mint: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if active_only:
+            clauses.append("status IN ('PENDING', 'TRIGGERED', 'AWAITING_QUOTE', 'EXECUTING')")
+        if mint:
+            clauses.append("mint = ?")
+            params.append(mint)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {', '.join(self._CONDITIONAL_ORDER_COLS)} FROM conditional_orders {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._row_to_conditional_order(r) for r in rows]
+
+    def update_conditional_order(self, order_id: str, **updates: Any) -> Optional[dict[str, Any]]:
+        allowed = {
+            "status",
+            "trigger_price_usd",
+            "limit_price_usd",
+            "trailing_pct",
+            "peak_price_usd",
+            "amount_sol",
+            "token_amount",
+            "sell_pct",
+            "reserved_sol",
+            "reserved_tokens",
+            "error_detail",
+            "pair_address",
+            "dex_id",
+        }
+        set_parts: list[str] = []
+        params: list[Any] = []
+        for k, v in updates.items():
+            if k == "protection":
+                set_parts.append("protection_json = ?")
+                params.append(json.dumps(v or {}))
+            elif k in allowed:
+                set_parts.append(f"{k} = ?")
+                params.append(v)
+        if not set_parts:
+            return self.get_conditional_order(order_id)
+        set_parts.append("updated_at = ?")
+        params.append(_now_dt().isoformat())
+        params.append(order_id)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE conditional_orders SET {', '.join(set_parts)} WHERE order_id = ?",
+                params,
+            )
+            row = self._conn.execute(
+                f"SELECT {', '.join(self._CONDITIONAL_ORDER_COLS)} FROM conditional_orders WHERE order_id = ?",
+                [order_id],
+            ).fetchone()
+            return self._row_to_conditional_order(row) if row is not None else None
+
+    def cancel_conditional_order(self, order_id: str, *, reason: str = "CANCELLED_BY_OPERATOR") -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE conditional_orders
+                SET status = 'CANCELLED', reserved_sol = 0.0, reserved_tokens = 0,
+                    error_detail = ?, updated_at = ?
+                WHERE order_id = ? AND status IN ('PENDING', 'TRIGGERED', 'AWAITING_QUOTE')
+                """,
+                [reason, _now_dt().isoformat(), order_id],
+            )
+            row = self._conn.execute(
+                f"SELECT {', '.join(self._CONDITIONAL_ORDER_COLS)} FROM conditional_orders WHERE order_id = ?",
+                [order_id],
+            ).fetchone()
+            return self._row_to_conditional_order(row) if row is not None else None
+
+    def cancel_conditional_orders_for_position(
+        self,
+        mint: str,
+        *,
+        position_opened_at: Optional[str] = None,
+        reason: str = "POSITION_CLOSED",
+    ) -> int:
+        now_iso = _now_dt().isoformat()
+        with self._lock:
+            if position_opened_at:
+                rows = self._conn.execute(
+                    """
+                    SELECT order_id FROM conditional_orders
+                    WHERE mint = ? AND side = 'SELL'
+                      AND (position_opened_at = ? OR position_opened_at IS NULL)
+                      AND status IN ('PENDING', 'TRIGGERED', 'AWAITING_QUOTE')
+                    """,
+                    [mint, position_opened_at],
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT order_id FROM conditional_orders
+                    WHERE mint = ? AND side = 'SELL'
+                      AND status IN ('PENDING', 'TRIGGERED', 'AWAITING_QUOTE')
+                    """,
+                    [mint],
+                ).fetchall()
+            for (oid,) in rows:
+                self._conn.execute(
+                    """
+                    UPDATE conditional_orders
+                    SET status = 'CANCELLED', reserved_sol = 0.0, reserved_tokens = 0,
+                        error_detail = ?, updated_at = ?
+                    WHERE order_id = ?
+                    """,
+                    [reason, now_iso, oid],
+                )
+            return len(rows)
+
+    def get_reserved_sol_conditional(self) -> float:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COALESCE(SUM(reserved_sol), 0.0)
+                FROM conditional_orders
+                WHERE status IN ('PENDING', 'TRIGGERED', 'AWAITING_QUOTE', 'EXECUTING')
+                """
+            ).fetchone()
+            return float(row[0] or 0.0) if row else 0.0
+
+    def get_reserved_tokens_for_mint(self, mint: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COALESCE(SUM(reserved_tokens), 0)
+                FROM conditional_orders
+                WHERE mint = ? AND side = 'SELL'
+                  AND status IN ('PENDING', 'TRIGGERED', 'AWAITING_QUOTE', 'EXECUTING')
+                """,
+                [mint],
+            ).fetchone()
+            return int(row[0] or 0) if row else 0
+
+    # --- Assisted Mode Proposals ---
+    def create_assisted_proposal(self, proposal: dict[str, Any]) -> dict[str, Any]:
+        now_iso = _now_dt().isoformat()
+        mint = proposal["mint"]
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT proposal_id FROM assisted_proposals WHERE mint = ? AND status = 'PENDING'",
+                [mint],
+            ).fetchone()
+            if existing is not None:
+                pid = existing[0]
+                self._conn.execute(
+                    """
+                    UPDATE assisted_proposals
+                    SET symbol = ?, pair_address = ?, dex_id = ?, amount_sol = ?,
+                        strategy = ?, confidence = ?, rationale = ?, order_json = ?, updated_at = ?
+                    WHERE proposal_id = ?
+                    """,
+                    [
+                        proposal.get("symbol") or mint[:6],
+                        proposal.get("pair_address"),
+                        proposal.get("dex_id"),
+                        float(proposal["amount_sol"]),
+                        proposal.get("strategy") or "AI_DIRECTED_ENTRY",
+                        proposal.get("confidence"),
+                        proposal.get("rationale") or "",
+                        json.dumps(proposal["order"]),
+                        now_iso,
+                        pid,
+                    ],
+                )
+                return self.get_assisted_proposal(pid) or proposal
+
+            pid = proposal["proposal_id"]
+            self._conn.execute(
+                """
+                INSERT INTO assisted_proposals (
+                    proposal_id, mint, symbol, pair_address, dex_id, amount_sol,
+                    strategy, confidence, rationale, status, order_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)
+                """,
+                [
+                    pid,
+                    mint,
+                    proposal.get("symbol") or mint[:6],
+                    proposal.get("pair_address"),
+                    proposal.get("dex_id"),
+                    float(proposal["amount_sol"]),
+                    proposal.get("strategy") or "AI_DIRECTED_ENTRY",
+                    proposal.get("confidence"),
+                    proposal.get("rationale") or "",
+                    json.dumps(proposal["order"]),
+                    now_iso,
+                    now_iso,
+                ],
+            )
+            return self.get_assisted_proposal(pid) or proposal
+
+    def _row_to_proposal(self, r: tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "proposal_id": r[0],
+            "mint": r[1],
+            "symbol": r[2],
+            "pair_address": r[3],
+            "dex_id": r[4],
+            "amount_sol": float(r[5]),
+            "strategy": r[6],
+            "confidence": float(r[7]) if r[7] is not None else None,
+            "rationale": r[8] or "",
+            "status": r[9],
+            "order": json.loads(r[10]) if r[10] else {},
+            "created_at": r[11],
+            "updated_at": r[12],
+        }
+
+    def get_assisted_proposal(self, proposal_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            r = self._conn.execute(
+                """
+                SELECT proposal_id, mint, symbol, pair_address, dex_id, amount_sol,
+                       strategy, confidence, rationale, status, order_json, created_at, updated_at
+                FROM assisted_proposals WHERE proposal_id = ?
+                """,
+                [proposal_id],
+            ).fetchone()
+            return self._row_to_proposal(r) if r is not None else None
+
+    def list_assisted_proposals(self, *, status: Optional[str] = "PENDING", limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            if status:
+                rows = self._conn.execute(
+                    """
+                    SELECT proposal_id, mint, symbol, pair_address, dex_id, amount_sol,
+                           strategy, confidence, rationale, status, order_json, created_at, updated_at
+                    FROM assisted_proposals
+                    WHERE status = ?
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    [status.upper(), limit],
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT proposal_id, mint, symbol, pair_address, dex_id, amount_sol,
+                           strategy, confidence, rationale, status, order_json, created_at, updated_at
+                    FROM assisted_proposals
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    [limit],
+                ).fetchall()
+            return [self._row_to_proposal(r) for r in rows]
+
+    def update_assisted_proposal_status(self, proposal_id: str, status: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE assisted_proposals SET status = ?, updated_at = ? WHERE proposal_id = ?",
+                [status.upper(), _now_dt().isoformat(), proposal_id],
+            )
+            return self.get_assisted_proposal(proposal_id)
+
+    # --- Operator Audit Log & Idempotency ---
+    def log_operator_action(
+        self,
+        action: str,
+        *,
+        mint: Optional[str] = None,
+        order_id: Optional[str] = None,
+        detail: str = "",
+        idempotency_key: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO operator_audit_log (timestamp_utc, action, mint, order_id, detail, idempotency_key)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [_now_dt().isoformat(), action.upper(), mint, order_id, detail, idempotency_key],
+            )
+
+    def get_operator_audit_log(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, timestamp_utc, action, mint, order_id, detail, idempotency_key
+                FROM operator_audit_log
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                [limit],
+            ).fetchall()
+            return [
+                {
+                    "id": r[0],
+                    "timestamp_utc": r[1],
+                    "action": r[2],
+                    "mint": r[3],
+                    "order_id": r[4],
+                    "detail": r[5] or "",
+                    "idempotency_key": r[6],
+                }
+                for r in rows
+            ]
+
+    def get_operator_idempotency_record(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        if not idempotency_key:
+            return None
+        with self._lock:
+            r = self._conn.execute(
+                """
+                SELECT id, timestamp_utc, action, mint, order_id, detail, idempotency_key
+                FROM operator_audit_log
+                WHERE idempotency_key = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                [idempotency_key],
+            ).fetchone()
+            if r is None:
+                return None
+            return {
+                "id": r[0],
+                "timestamp_utc": r[1],
+                "action": r[2],
+                "mint": r[3],
+                "order_id": r[4],
+                "detail": r[5] or "",
+                "idempotency_key": r[6],
+            }

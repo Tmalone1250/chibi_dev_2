@@ -55,6 +55,7 @@ def evaluate_chart_exit(
     flow_available: bool,
     config: AgentConfig,
     now_dt: Optional[datetime] = None,
+    current_price_usd: Optional[float] = None,
 ) -> Optional[ExitDecision]:
     """Evaluate 5-layer Chart Exit Engine and mutate position tracking fields in place."""
     now = now_dt or datetime.now(timezone.utc)
@@ -67,7 +68,11 @@ def evaluate_chart_exit(
     if basis <= 0:
         return None
 
+    is_operator_managed = str(pos.get("management_ownership") or "AI_MANAGED").upper() == "OPERATOR_MANAGED"
+
     pos["current_sol_value"] = round(current_sol, 6)
+    if current_price_usd is not None and current_price_usd > 0:
+        pos["current_price_usd"] = current_price_usd
     prev_peak = float(pos.get("peak_sol_value") or 0.0)
     peak_sol = max(prev_peak, current_sol)
     pos["peak_sol_value"] = round(peak_sol, 6)
@@ -85,16 +90,17 @@ def evaluate_chart_exit(
         pos["last_5m_buy_ratio"] = round(buys_5m / tot, 4)
         pos["last_5m_sell_ratio"] = round(sells_5m / tot, 4)
 
-    # Arm trail & breakeven
-    if peak_pnl_frac >= config.TRAIL_ARM_PCT or pos.get("partial_tp_taken"):
-        pos["trail_armed"] = True
+    # Arm trail & breakeven automatically ONLY for AI_MANAGED positions
+    if not is_operator_managed:
+        if peak_pnl_frac >= config.TRAIL_ARM_PCT or pos.get("partial_tp_taken"):
+            pos["trail_armed"] = True
 
     net_info = compute_net_lifecycle_pnl(
         pos,
         current_sol=current_sol,
         est_close_fee_sol=config.PAPER_TX_FEE_SOL if config.EXECUTION_MODE == "paper" else 0.0,
     )
-    if net_info is not None:
+    if not is_operator_managed and net_info is not None:
         net_peak = compute_net_lifecycle_pnl(
             pos,
             current_sol=peak_sol,
@@ -109,6 +115,7 @@ def evaluate_chart_exit(
         reason: str,
         target_state: str = FocusState.SCANNING.value,
         apply_cooldown: bool = True,
+        exit_origin: Literal["AI", "MANUAL", "PROTECTIVE"] = "PROTECTIVE",
     ) -> PendingOrder:
         return PendingOrder(
             lane="chart_slot",
@@ -121,13 +128,15 @@ def evaluate_chart_exit(
             token_decimals=int(pos.get("token_decimals") or 6),
             strategy=str(pos.get("strategy") or "SCALPER"),
             reason=reason,
+            entry_origin=str(pos.get("entry_origin") or "AI").upper(),  # type: ignore[arg-type]
+            exit_origin=exit_origin,
             target_state=target_state,
             apply_cooldown=apply_cooldown,
             opened_at=pos.get("opened_at"),
             entry_liquidity_usd=float(pos.get("entry_liquidity_usd") or 0.0),
         )
 
-    # Priority 0: HARD_STOP_LOSS (unconditional; respects tightened effective_hard_stop_pct, never loosens)
+    # Priority 0: HARD_STOP_LOSS (unconditional regardless of ownership; never loosens past config floor)
     eff_sl_pct = config.HARD_STOP_LOSS_PCT
     raw_eff_sl = pos.get("effective_hard_stop_pct")
     if raw_eff_sl is not None:
@@ -141,7 +150,19 @@ def evaluate_chart_exit(
             order=_make_order("SELL", token_amount, f"HARD_STOP_LOSS ({pnl_pct:+.1f}%)"),
         )
 
-    # Priority 1: EXODUS (liquidity drop OR confirmed sell flow)
+    # Priority 0b: Explicit Stop-Loss USD price trigger (honored for both AI & OPERATOR managed)
+    sl_px = pos.get("stop_loss_price_usd")
+    if sl_px is not None and current_price_usd is not None and current_price_usd > 0:
+        try:
+            if current_price_usd <= float(sl_px):
+                return ExitDecision(
+                    priority=0,
+                    order=_make_order("SELL", token_amount, f"STOP_LOSS_PRICE (${current_price_usd:.6f} <= ${float(sl_px):.6f})"),
+                )
+        except (TypeError, ValueError):
+            pass
+
+    # Priority 1: EXODUS (liquidity drop OR confirmed sell flow — mandatory regardless of ownership)
     entry_liq = float(pos.get("entry_liquidity_usd") or 0.0)
     if entry_liq > 0 and current_liquidity_usd is not None and current_liquidity_usd > 0:
         liq_drop = (entry_liq - current_liquidity_usd) / entry_liq
@@ -180,8 +201,27 @@ def evaluate_chart_exit(
             pos["exodus_confirm_ticks"] = 0
             pos["exodus_last_tick_ts"] = None
 
-    # Priority 2: PARTIAL_TP (+15% -> sell 50%)
-    if not pos.get("partial_tp_taken") and token_amount >= 2 and pnl_pct >= config.PARTIAL_TP_TRIGGER_PCT:
+    # Priority 2a: Explicit operator/configured Take-Profit price or % (honored regardless of ownership)
+    tp_px = pos.get("take_profit_price_usd")
+    if tp_px is not None and current_price_usd is not None and current_price_usd > 0:
+        try:
+            if current_price_usd >= float(tp_px):
+                return ExitDecision(
+                    priority=2,
+                    order=_make_order("SELL", token_amount, f"TAKE_PROFIT_PRICE (${current_price_usd:.6f} >= ${float(tp_px):.6f})"),
+                )
+        except (TypeError, ValueError):
+            pass
+
+    tp_pct = pos.get("take_profit_pct")
+    if tp_pct is not None and float(tp_pct) > 0 and pnl_frac >= float(tp_pct):
+        return ExitDecision(
+            priority=2,
+            order=_make_order("SELL", token_amount, f"TAKE_PROFIT_PCT (+{pnl_pct:.1f}%)"),
+        )
+
+    # Priority 2b: Optional AI automatic PARTIAL_TP (+15% -> sell 50%) — skipped on OPERATOR_MANAGED
+    if not is_operator_managed and not pos.get("partial_tp_taken") and token_amount >= 2 and pnl_pct >= config.PARTIAL_TP_TRIGGER_PCT:
         sell_amt = max(1, int(token_amount * config.PARTIAL_TP_SELL_FRACTION))
         return ExitDecision(
             priority=2,
@@ -194,8 +234,16 @@ def evaluate_chart_exit(
             ),
         )
 
-    # Priority 3: TRAILING_TP
-    if pos.get("trail_armed") and peak_sol > 0:
+    # Priority 3: TRAILING_TP (operator explicit trailing_stop_pct OR AI_MANAGED trail_armed)
+    custom_trail = pos.get("trailing_stop_pct")
+    if custom_trail is not None and float(custom_trail) > 0 and peak_sol > 0:
+        pullback_frac = (peak_sol - current_sol) / peak_sol
+        if pullback_frac >= float(custom_trail):
+            return ExitDecision(
+                priority=3,
+                order=_make_order("SELL", token_amount, f"OPERATOR_TRAILING_STOP (-{pullback_frac * 100:.1f}% from peak)"),
+            )
+    elif not is_operator_managed and pos.get("trail_armed") and peak_sol > 0:
         pullback_frac = (peak_sol - current_sol) / peak_sol
         active_pb = (
             config.RUNNER_TRAIL_PULLBACK_PCT / 100.0

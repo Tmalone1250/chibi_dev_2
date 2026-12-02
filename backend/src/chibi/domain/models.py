@@ -134,6 +134,15 @@ class PendingOrder(BaseModel):
     reason: str = ""
     rationale: str = ""
     entry_confidence: Optional[float] = None
+    entry_origin: Literal["AI", "MANUAL"] = "AI"
+    exit_origin: Literal["AI", "MANUAL", "PROTECTIVE"] = "AI"
+    management_ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"] = "AI_MANAGED"
+    entry_price_usd: Optional[float] = None
+    stop_loss_pct: Optional[float] = None
+    take_profit_pct: Optional[float] = None
+    trailing_stop_pct: Optional[float] = None
+    stop_loss_price_usd: Optional[float] = None
+    take_profit_price_usd: Optional[float] = None
     target_state: str = FocusState.IN_POSITION.value
     apply_cooldown: bool = False
     triggering_wallets: list[str] = Field(default_factory=list)
@@ -176,6 +185,15 @@ class ActivePosition(BaseModel):
     breakeven_armed: bool = False
     trail_armed: bool = False
     effective_hard_stop_pct: Optional[float] = None
+    take_profit_pct: Optional[float] = None
+    trailing_stop_pct: Optional[float] = None
+    stop_loss_price_usd: Optional[float] = None
+    take_profit_price_usd: Optional[float] = None
+    entry_price_usd: Optional[float] = None
+    current_price_usd: Optional[float] = None
+    entry_origin: Literal["AI", "MANUAL"] = "AI"
+    management_ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"] = "AI_MANAGED"
+    ownership_version: int = 1
     entry_rationale: str = ""
     entry_confidence: Optional[float] = None
     pending_exit_reason: Optional[str] = None

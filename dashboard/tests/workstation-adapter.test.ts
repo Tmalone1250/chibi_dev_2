@@ -5,6 +5,7 @@ import {
   selectStablePositionId,
 } from "../src/lib/workstation-adapter.ts";
 import {
+  isSameOriginMutation,
   isValidReconstructedTelemetry,
   ProxyConfigError,
   resolveBackendOrigin,
@@ -240,4 +241,30 @@ test("AI decisions feed deduplicates by mint and keeps latest metrics", () => {
   assert.equal(vm.decisions[0].action, "BUY");
   assert.equal(vm.decisions[0].confidence, 0.78);
   assert.equal(vm.decisions[1].mint, "MINT_OTHER");
+});
+
+test("operator proxy CSRF check allows same-origin and rejects cross-origin mutations", () => {
+  const sameOriginPost = new Request("http://localhost:3000/api/terminal/mode", {
+    method: "POST",
+    headers: { host: "localhost:3000", origin: "http://localhost:3000" },
+  });
+  assert.equal(isSameOriginMutation(sameOriginPost), true);
+
+  const crossOriginPost = new Request("http://localhost:3000/api/terminal/mode", {
+    method: "POST",
+    headers: { host: "localhost:3000", origin: "https://evil.example.com" },
+  });
+  assert.equal(isSameOriginMutation(crossOriginPost), false);
+
+  const crossSiteFetch = new Request("http://localhost:3000/api/terminal/mode", {
+    method: "POST",
+    headers: { host: "localhost:3000", "sec-fetch-site": "cross-site" },
+  });
+  assert.equal(isSameOriginMutation(crossSiteFetch), false);
+
+  const getReq = new Request("http://localhost:3000/api/terminal/state", {
+    method: "GET",
+    headers: { host: "localhost:3000", origin: "https://evil.example.com" },
+  });
+  assert.equal(isSameOriginMutation(getReq), true);
 });

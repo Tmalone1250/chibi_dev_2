@@ -49,6 +49,17 @@ def _build_slot_pnl(p: dict[str, Any], slot_name: str, default_strategy: str) ->
         "breakeven_armed": bool(p.get("breakeven_armed", False)),
         "trail_armed": bool(p.get("trail_armed", False)),
         "effective_hard_stop_pct": p.get("effective_hard_stop_pct"),
+        "take_profit_pct": p.get("take_profit_pct"),
+        "trailing_stop_pct": p.get("trailing_stop_pct"),
+        "stop_loss_price_usd": p.get("stop_loss_price_usd"),
+        "take_profit_price_usd": p.get("take_profit_price_usd"),
+        "token_amount": int(p.get("token_amount") or 0),
+        "token_decimals": int(p.get("token_decimals") or 6),
+        "entry_price_usd": p.get("entry_price_usd"),
+        "current_price_usd": p.get("current_price_usd"),
+        "entry_origin": str(p.get("entry_origin") or "AI").upper(),
+        "management_ownership": str(p.get("management_ownership") or "AI_MANAGED").upper(),
+        "ownership_version": int(p.get("ownership_version") or 0),
         "entry_rationale": p.get("entry_rationale") or "",
         "entry_confidence": p.get("entry_confidence"),
         "pending_exit_reason": p.get("pending_exit_reason"),
@@ -201,7 +212,10 @@ def build_telemetry_router(
             )
 
         recent_trades = db.get_recent_closed_trades(limit=100)
-        closed_summary = db.get_closed_trades_summary()
+        closed_summary = db.get_closed_trades_summary(ai_only=False)
+        ai_only_summary = db.get_closed_trades_summary(ai_only=True)
+        pending_orders_count = len(db.list_conditional_orders(active_only=True, limit=100))
+        pending_proposals_count = len(db.list_assisted_proposals(status="PENDING", limit=50))
 
         # Whale trades list (open whale positions prepended to closed whale trades)
         closed_whale = [t for t in recent_trades if str(t.get("strategy") or "").upper() == "WHALE_SCALP"]
@@ -249,8 +263,11 @@ def build_telemetry_router(
 
         return {
             "focus_state": st["focus_state"],
+            "operating_mode": st.get("operating_mode", "AUTO"),
             "execution_mode": cfg.EXECUTION_MODE,
             "hunting_lane": cfg.HUNTING_LANE,
+            "pending_orders_count": pending_orders_count,
+            "pending_proposals_count": pending_proposals_count,
             "enabled_chart_strategies": sorted(cfg.enabled_chart_strategies()),
             "ai_directed_entry_enabled": cfg.is_ai_directed_active(),
             "active_mint": primary_pos.get("mint") if primary_pos else None,
@@ -290,6 +307,7 @@ def build_telemetry_router(
             "decision_1_rationales": db.get_latest_decisions_per_mint(limit=25),
             "recent_trades": recent_trades,
             "closed_trades_summary": closed_summary,
+            "ai_only_closed_trades_summary": ai_only_summary,
             "active_cooldowns": db.get_active_cooldowns(now=now_dt),
             "updated_at": now_dt.isoformat(),
         }

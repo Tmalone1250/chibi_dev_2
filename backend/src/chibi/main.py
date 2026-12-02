@@ -160,9 +160,12 @@ async def async_main() -> None:
     app = create_app(
         config=config,
         db=db,
+        ledger=ledger,
         http_client=http_client,
+        jupiter=jupiter,
         helius=helius,
         gecko=gecko,
+        safety_gate=safety_gate,
         outcome_tracker=tracker,
     )
     uv_config = uvicorn.Config(

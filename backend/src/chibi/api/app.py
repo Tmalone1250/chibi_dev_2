@@ -13,21 +13,28 @@ from fastapi.middleware.cors import CORSMiddleware
 from chibi import __version__
 from chibi.api.exports import build_exports_router
 from chibi.api.telemetry import build_telemetry_router
+from chibi.api.terminal import build_terminal_router
 from chibi.api.webhooks import build_webhooks_router
 from chibi.clients.geckoterminal import GeckoTerminalClient
 from chibi.clients.helius import HeliusClient
+from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig, load_config
 from chibi.lanes.outcome_tracker import OutcomeTracker
 from chibi.storage.database import AgentDatabase
+from chibi.storage.ledger import StateLedger
+from chibi.strategies.safety_gate import SafetyGate
 
 
 def create_app(
     *,
     config: Optional[AgentConfig] = None,
     db: Optional[AgentDatabase] = None,
+    ledger: Optional[StateLedger] = None,
     http_client: Optional[httpx.AsyncClient] = None,
+    jupiter: Optional[JupiterClient] = None,
     helius: Optional[HeliusClient] = None,
     gecko: Optional[GeckoTerminalClient] = None,
+    safety_gate: Optional[SafetyGate] = None,
     outcome_tracker: Optional[OutcomeTracker] = None,
 ) -> FastAPI:
     cfg = config or load_config()
@@ -37,8 +44,11 @@ def create_app(
         memory_limit=cfg.DUCKDB_MEMORY_LIMIT,
         threads=cfg.DUCKDB_THREADS,
     )
+    state_ledger = ledger or StateLedger(database)
+    jupiter_client = jupiter or JupiterClient(cfg)
     helius_client = helius or HeliusClient(cfg)
     gecko_client = gecko or GeckoTerminalClient(cfg)
+    safety = safety_gate or SafetyGate(cfg, jupiter_client)
     tracker = outcome_tracker or OutcomeTracker(database)
     shared_http: dict[str, Optional[httpx.AsyncClient]] = {"client": http_client}
     started_at = time.monotonic()
@@ -72,7 +82,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=cfg.cors_origins_list(),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
@@ -98,5 +108,8 @@ def create_app(
     )
     app.include_router(
         build_webhooks_router(cfg, database, helius_client, tracker, get_http_client, verify_telemetry_auth),
+    )
+    app.include_router(
+        build_terminal_router(cfg, database, state_ledger, jupiter_client, gecko_client, safety, get_http_client),
     )
     return app

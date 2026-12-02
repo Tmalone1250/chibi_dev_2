@@ -426,6 +426,9 @@ async def run_alpha_node(
         reason=winner_strat if winner_strat == "AI_DIRECTED_ENTRY" else f"ALPHA_{winner_strat}",
         rationale=winner_dec.rationale,
         entry_confidence=winner_dec.action_confidence,
+        entry_origin="AI",
+        management_ownership="AI_MANAGED",
+        entry_price_usd=winner_cand.price_usd if winner_cand.price_usd > 0 else None,
         target_state=FocusState.IN_POSITION.value,
         entry_liquidity_usd=winner_cand.liquidity_usd,
         approved_at=now_dt.isoformat(),
@@ -434,4 +437,39 @@ async def run_alpha_node(
         approval_price_source=approval_price_source,
         approval_pair_address=winner_cand.pair_address or None,
     )
+
+    operating_mode = str(db.get_state(now=now_dt).get("operating_mode") or "AUTO").upper()
+    if operating_mode == "MANUAL":
+        logger.info(
+            "[Alpha] Operating mode MANUAL — suppressing autonomous BUY for $%s (%s)",
+            winner_cand.symbol,
+            winner_cand.mint[:8],
+        )
+        return {"pending_order": None, "last_decision_rationale": latest_rationale}
+
+    if operating_mode == "ASSISTED":
+        import uuid
+
+        prop = db.create_assisted_proposal(
+            {
+                "proposal_id": f"prop-{uuid.uuid4().hex[:10]}",
+                "mint": winner_cand.mint,
+                "symbol": winner_cand.symbol,
+                "pair_address": winner_cand.pair_address or None,
+                "dex_id": winner_cand.dex_id or None,
+                "amount_sol": config.TRADE_SIZE_SOL,
+                "strategy": winner_strat,
+                "confidence": winner_dec.action_confidence,
+                "rationale": winner_dec.rationale,
+                "order": order.model_dump(),
+            }
+        )
+        logger.info(
+            "[Alpha] Operating mode ASSISTED — queued proposal %s for $%s (%s)",
+            prop.get("proposal_id"),
+            winner_cand.symbol,
+            winner_cand.mint[:8],
+        )
+        return {"pending_order": None, "last_decision_rationale": latest_rationale}
+
     return {"pending_order": order.model_dump(), "last_decision_rationale": latest_rationale}

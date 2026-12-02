@@ -121,6 +121,7 @@ def build_agent_graph(
             http_client=http_client,
             jupiter=jupiter,
             decision_client=decision_client,
+            safety_gate=safety_gate,
         )
 
     async def executor_node(state: AgentGraphState) -> dict[str, Any]:
@@ -151,7 +152,8 @@ def build_agent_graph(
     def route_entry(state: AgentGraphState) -> str:
         focus = state.get("focus_state", FocusState.SCANNING.value)
         chart_pos = state.get("chart_positions") or []
-        if focus == FocusState.SCANNING.value and not chart_pos:
+        has_cond = bool(db.list_conditional_orders(active_only=True, limit=1))
+        if focus == FocusState.SCANNING.value and not chart_pos and not has_cond:
             return "scanner"
         return "position_monitor"
 

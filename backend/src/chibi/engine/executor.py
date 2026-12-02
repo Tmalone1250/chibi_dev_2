@@ -249,6 +249,10 @@ async def _execute_buy(
             pnl_delta = 0.0
             intent_final = "CONFIRMED"
 
+        eff_sl = None
+        if order.stop_loss_pct is not None and order.stop_loss_pct > 0:
+            eff_sl = min(config.HARD_STOP_LOSS_PCT, float(order.stop_loss_pct))
+
         pos = ActivePosition(
             slot=order.lane,
             mint=order.mint,
@@ -270,6 +274,16 @@ async def _execute_buy(
             fee_accounting_status=fee_status,  # type: ignore[arg-type]
             current_sol_value=round(required_sol, 6),
             peak_sol_value=round(required_sol, 6),
+            entry_price_usd=order.entry_price_usd,
+            current_price_usd=order.entry_price_usd,
+            effective_hard_stop_pct=eff_sl,
+            take_profit_pct=order.take_profit_pct,
+            trailing_stop_pct=order.trailing_stop_pct,
+            stop_loss_price_usd=order.stop_loss_price_usd,
+            take_profit_price_usd=order.take_profit_price_usd,
+            entry_origin=order.entry_origin,
+            management_ownership=order.management_ownership,
+            ownership_version=0,
             entry_rationale=order.rationale,
             entry_confidence=order.entry_confidence,
             entry_liquidity_usd=order.entry_liquidity_usd,
@@ -309,6 +323,8 @@ async def _execute_buy(
                 "dex_id": order.dex_id,
                 "tx_fee_sol": fee_sol,
                 "fee_status": fee_status,
+                "entry_origin": order.entry_origin,
+                "exit_origin": order.entry_origin,
             },
             now=now_dt,
         )
@@ -371,6 +387,7 @@ async def _execute_exit(
         side=order.side,  # type: ignore[arg-type]
         opened_at=order.opened_at,
         caller_pos=existing_pos,
+        allow_repeat_partial=(order.exit_origin == "MANUAL"),
     )
     if blocked or guard is None or existing_pos is None:
         return {"executed": False, "reason": "DUPLICATE_OR_MISSING_EXIT"}
@@ -439,15 +456,21 @@ async def _execute_exit(
         init_sol = float(existing_pos.get("initial_entry_sol") or existing_pos.get("entry_sol") or 0.0)
 
         if order.side == "PARTIAL_SELL":
-            frac = order.amount_atomic / max(int(existing_pos.get("token_amount") or 1), 1)
-            cost_of_sold = init_sol * frac
+            rem_tokens_before = max(int(existing_pos.get("token_amount") or 1), 1)
+            frac = min(1.0, order.amount_atomic / rem_tokens_before)
+            active_basis_before = active_cost_basis_sol(existing_pos)
+            cost_of_sold = active_basis_before * frac
             partial_pnl = round(received_sol - cost_of_sold - float(fee_sol or 0.0), 6)
             pnl_pct = round((partial_pnl / cost_of_sold) * 100.0, 2) if cost_of_sold > 0 else 0.0
 
             updated_pos = dict(existing_pos)
             remaining_tokens = max(0, int(existing_pos.get("token_amount") or 0) - order.amount_atomic)
-            remaining_basis = max(0.0, active_cost_basis_sol(existing_pos) - cost_of_sold)
+            remaining_basis = max(0.0, active_basis_before - cost_of_sold)
             remaining_val = max(0.0, float(existing_pos.get("current_sol_value") or received_sol * 2.0) - received_sol)
+            auto_arm = (
+                order.exit_origin != "MANUAL"
+                and str(existing_pos.get("management_ownership") or "AI_MANAGED").upper() == "AI_MANAGED"
+            )
             updated_pos.update(
                 {
                     "token_amount": remaining_tokens,
@@ -461,8 +484,8 @@ async def _execute_exit(
                     ),
                     "current_sol_value": round(remaining_val, 6),
                     "peak_sol_value": round(remaining_val, 6),
-                    "breakeven_armed": True,
-                    "trail_armed": True,
+                    "breakeven_armed": True if auto_arm else bool(existing_pos.get("breakeven_armed", False)),
+                    "trail_armed": True if auto_arm else bool(existing_pos.get("trail_armed", False)),
                 }
             )
             pnl_delta = partial_pnl
@@ -520,10 +543,19 @@ async def _execute_exit(
                 "dex_id": order.dex_id,
                 "tx_fee_sol": fee_sol,
                 "fee_status": fee_status,
+                "entry_origin": str(existing_pos.get("entry_origin") or order.entry_origin or "AI").upper(),
+                "exit_origin": str(order.exit_origin or "AI").upper(),
             },
             now=now_dt,
         )
         committed = True
+
+        if order.side == "SELL" and updated_pos is None:
+            db.cancel_conditional_orders_for_position(
+                order.mint,
+                position_opened_at=existing_pos.get("opened_at"),
+                reason="POSITION_CLOSED",
+            )
 
         if order.apply_cooldown:
             db.set_cooldown(order.mint, minutes=config.COOLDOWN_HOURS * 60.0, reason=order.reason, now=now_dt)
