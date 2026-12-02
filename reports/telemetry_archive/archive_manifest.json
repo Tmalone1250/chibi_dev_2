@@ -3,8 +3,8 @@
   "storage_format": "research_duckdb_plus_parquet_zstd",
   "research_db": "/mnt/toshiba/Dev/Web3_Dev/chibi_dev_2/backend/data/research/telemetry.duckdb",
   "experimental_baseline_commit": "b6da116",
-  "current_deployment_revision": "a3a6260",
-  "last_attempted_export_at": "2026-12-02T16:14:23.362536+00:00",
+  "current_deployment_revision": "688f06e",
+  "last_attempted_export_at": "2026-12-02T16:45:17.791977+00:00",
   "archival_interval_seconds": 900,
   "active_configuration": {
     "execution_mode": "paper",
@@ -42,13 +42,13 @@
       "format": "parquet",
       "partition_dir": "parquet/discovery_telemetry",
       "partition_count": 1,
-      "total_bytes": 1577360,
+      "total_bytes": 1660846,
       "partitions": {
         "2026-12-02": {
-          "rows": 73437,
-          "bytes": 1577360,
+          "rows": 76433,
+          "bytes": 1660846,
           "earliest": "2026-12-02T02:10:13.940977+00:00",
-          "latest": "2026-12-02T16:14:22.281599+00:00",
+          "latest": "2026-12-02T16:45:12.370327+00:00",
           "columns": [
             "id",
             "timestamp_utc",
@@ -69,14 +69,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T16:14:23.362536+00:00",
-      "last_successful_at": "2026-12-02T16:14:23.362536+00:00",
-      "total_archived_records": 73437,
-      "last_run_added": 1417,
+      "last_attempted_at": "2026-12-02T16:45:17.791977+00:00",
+      "last_successful_at": "2026-12-02T16:45:17.791977+00:00",
+      "total_archived_records": 76433,
+      "last_run_added": 1523,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 3583,
+      "last_run_duplicates_skipped": 3477,
       "earliest_timestamp": "2026-12-02T02:10:13.940977+00:00",
-      "latest_timestamp": "2026-12-02T16:14:22.281599+00:00",
+      "latest_timestamp": "2026-12-02T16:45:12.370327+00:00",
       "columns": [
         "id",
         "timestamp_utc",
@@ -102,13 +102,13 @@
       "format": "parquet",
       "partition_dir": "parquet/decisions",
       "partition_count": 1,
-      "total_bytes": 3782494,
+      "total_bytes": 3927984,
       "partitions": {
         "2026-12-02": {
-          "rows": 14203,
-          "bytes": 3782494,
+          "rows": 14708,
+          "bytes": 3927984,
           "earliest": "2026-12-02T01:32:38.467656+00:00",
-          "latest": "2026-12-02T16:14:13.382028+00:00",
+          "latest": "2026-12-02T16:45:03.880182+00:00",
           "columns": [
             "timestamp",
             "mint",
@@ -149,14 +149,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T16:14:23.362536+00:00",
-      "last_successful_at": "2026-12-02T16:14:23.362536+00:00",
-      "total_archived_records": 14203,
-      "last_run_added": 300,
+      "last_attempted_at": "2026-12-02T16:45:17.791977+00:00",
+      "last_successful_at": "2026-12-02T16:45:17.791977+00:00",
+      "total_archived_records": 14708,
+      "last_run_added": 265,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 800,
+      "last_run_duplicates_skipped": 835,
       "earliest_timestamp": "2026-12-02T01:32:38.467656+00:00",
-      "latest_timestamp": "2026-12-02T16:14:13.382028+00:00",
+      "latest_timestamp": "2026-12-02T16:45:03.880182+00:00",
       "columns": [
         "timestamp",
         "mint",
@@ -202,7 +202,7 @@
       "format": "parquet",
       "partition_dir": "parquet/actions",
       "partition_count": 2,
-      "total_bytes": 778630,
+      "total_bytes": 804710,
       "partitions": {
         "2026-12-01": {
           "rows": 599,
@@ -260,10 +260,10 @@
           ]
         },
         "2026-12-02": {
-          "rows": 16719,
-          "bytes": 752527,
+          "rows": 17283,
+          "bytes": 778607,
           "earliest": "2026-12-02T00:00:11.192720+00:00",
-          "latest": "2026-12-02T16:14:22.664520+00:00",
+          "latest": "2026-12-02T16:45:12.744025+00:00",
           "columns": [
             "timestamp_utc",
             "bot",
@@ -315,14 +315,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T16:14:23.362536+00:00",
-      "last_successful_at": "2026-12-02T16:14:23.362536+00:00",
-      "total_archived_records": 17318,
-      "last_run_added": 328,
+      "last_attempted_at": "2026-12-02T16:45:17.791977+00:00",
+      "last_successful_at": "2026-12-02T16:45:17.791977+00:00",
+      "total_archived_records": 17882,
+      "last_run_added": 291,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 16990,
+      "last_run_duplicates_skipped": 17591,
       "earliest_timestamp": "2026-12-01T22:29:24.800085+00:00",
-      "latest_timestamp": "2026-12-02T16:14:22.664520+00:00",
+      "latest_timestamp": "2026-12-02T16:45:12.744025+00:00",
       "columns": [
         "timestamp_utc",
         "bot",
@@ -422,8 +422,8 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T16:14:23.362536+00:00",
-      "last_successful_at": "2026-12-02T16:14:23.362536+00:00",
+      "last_attempted_at": "2026-12-02T16:45:17.791977+00:00",
+      "last_successful_at": "2026-12-02T16:45:17.791977+00:00",
       "total_archived_records": 22,
       "last_run_added": 0,
       "last_run_updated": 0,

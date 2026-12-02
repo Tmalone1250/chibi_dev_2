@@ -1,26 +1,26 @@
 {
-  "generated_at_utc": "2026-12-02T16:14:38.995164+00:00",
+  "generated_at_utc": "2026-12-02T16:45:41.527701+00:00",
   "reporting_window": {
     "decisions_earliest": "2026-12-02T01:32:38.467656+00:00",
-    "decisions_latest": "2026-12-02T16:14:13.382028+00:00",
+    "decisions_latest": "2026-12-02T16:45:03.880182+00:00",
     "trades_earliest": "2026-12-02T00:32:33.886992+00:00",
     "trades_latest": "2026-12-02T15:57:12.041765+00:00"
   },
   "decisions_and_assessments": {
-    "total_evaluation_events": 14203,
-    "unique_mints_evaluated": 628,
-    "unique_assessment_ids": 6153,
-    "total_assessment_versions": 6473,
-    "independent_fresh_assessments": 5852,
+    "total_evaluation_events": 14708,
+    "unique_mints_evaluated": 641,
+    "unique_assessment_ids": 6382,
+    "total_assessment_versions": 6702,
+    "independent_fresh_assessments": 6081,
     "conflicted_assessments": 461,
-    "buy_recommendations": 802,
-    "buy_recommendation_rate": 0.0565,
+    "buy_recommendations": 820,
+    "buy_recommendation_rate": 0.0558,
     "qualifying_buys": 16,
     "qualifying_buy_rate": 0.0011,
     "execution_attempts": 16,
     "executed_entries": 16,
     "execution_conversion_from_qualifying": 1.0,
-    "blocked_entries": 12904
+    "blocked_entries": 13409
   },
   "closed_trade_performance": {
     "total_closed_trades": 22,
@@ -72,6 +72,30 @@
       "min_liquidity_usd": 10000.0,
       "first_seen_at": "2026-12-02T13:24:13.941023+00:00",
       "last_seen_at": "2026-12-02T16:14:23.362536+00:00"
+    },
+    {
+      "config_id": "81dd73aa9b746283",
+      "deployment_revision": "2b67667",
+      "execution_mode": "paper",
+      "entry_mode": "GEMINI_AUTONOMOUS_ENTRY",
+      "model_id": null,
+      "trade_size_sol": null,
+      "min_confidence": 0.65,
+      "min_liquidity_usd": 10000.0,
+      "first_seen_at": "2026-12-02T16:29:50.815240+00:00",
+      "last_seen_at": "2026-12-02T16:29:50.815240+00:00"
+    },
+    {
+      "config_id": "45c4522619deca7c",
+      "deployment_revision": "688f06e",
+      "execution_mode": "paper",
+      "entry_mode": "GEMINI_AUTONOMOUS_ENTRY",
+      "model_id": null,
+      "trade_size_sol": null,
+      "min_confidence": 0.65,
+      "min_liquidity_usd": 10000.0,
+      "first_seen_at": "2026-12-02T16:45:17.791977+00:00",
+      "last_seen_at": "2026-12-02T16:45:17.791977+00:00"
     }
   ]
 }
