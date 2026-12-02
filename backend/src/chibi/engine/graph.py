@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 from langgraph.graph import END, START, StateGraph
 
+from chibi.clients.birdeye import BirdeyeClient
 from chibi.clients.geckoterminal import GeckoTerminalClient
 from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.jupiter import JupiterClient
@@ -32,6 +33,7 @@ def _build_nodes(
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
     safety_gate: SafetyGate,
+    birdeye: BirdeyeClient | None = None,
     snapshots: MarketSnapshotStore | None = None,
 ) -> dict[str, Any]:
 
@@ -43,6 +45,7 @@ def _build_nodes(
             http_client=http_client,
             jupiter=jupiter,
             gecko=gecko,
+            birdeye=birdeye,
             snapshots=snapshots,
         )
 
@@ -133,6 +136,7 @@ def _build_nodes(
             decision_client=decision_client,
             jupiter=jupiter,
             gecko=gecko,
+            birdeye=birdeye,
             snapshots=snapshots,
         )
 
@@ -212,6 +216,7 @@ def build_entry_graph(
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
     safety_gate: SafetyGate,
+    birdeye: BirdeyeClient | None = None,
     snapshots: MarketSnapshotStore | None = None,
 ) -> Any:
     """Compile the isolated entry discovery graph (scanner -> safety_gate -> alpha -> executor)."""
@@ -224,6 +229,7 @@ def build_entry_graph(
         jupiter=jupiter,
         gecko=gecko,
         safety_gate=safety_gate,
+        birdeye=birdeye,
         snapshots=snapshots,
     )
 
@@ -309,6 +315,7 @@ def build_agent_graph(
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
     safety_gate: SafetyGate,
+    birdeye: BirdeyeClient | None = None,
     snapshots: MarketSnapshotStore | None = None,
 ) -> Any:
     """Compile the 5-node LangGraph StateGraph (scanner, safety_gate, alpha, position_monitor, executor)."""
@@ -321,6 +328,7 @@ def build_agent_graph(
         jupiter=jupiter,
         gecko=gecko,
         safety_gate=safety_gate,
+        birdeye=birdeye,
         snapshots=snapshots,
     )
 

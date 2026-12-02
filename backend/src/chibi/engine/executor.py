@@ -236,15 +236,37 @@ async def _execute_buy(
                 released = True
                 return {"executed": False, "reason": "E4A_SLIPPAGE_EXCEEDED"}
 
-        if config.MAX_ENTRY_PRICE_IMPACT_PCT is not None:
+        max_impact = config.effective_max_entry_price_impact_pct()
+        if max_impact is not None:
             impact_pct = _normalize_price_impact_pct(price_impact_raw)
             if impact_pct is None:
                 ledger.release_buy_reservation(res.reservation_id)
                 released = True
                 return {"executed": False, "reason": "E4A_PRICE_IMPACT_INVALID"}
-            if impact_pct > config.MAX_ENTRY_PRICE_IMPACT_PCT:
+            if impact_pct > max_impact:
                 ledger.release_buy_reservation(res.reservation_id)
                 released = True
+                if order.assessment_id:
+                    db.update_decision_execution_outcome(
+                        order.assessment_id,
+                        mint=order.mint,
+                        execution_attempted=True,
+                        execution_outcome=f"BLOCKED_PRICE_IMPACT ({impact_pct:.2f}%>{max_impact:.2f}%)",
+                    )
+                db.log_action(
+                    mode=mode,
+                    action="IMPACT_BLOCKED",
+                    symbol=order.symbol,
+                    asset_id=order.mint,
+                    notional=required_sol,
+                    strategy=order.strategy,
+                    reason=f"E4A_PRICE_IMPACT_EXCEEDED ({impact_pct:.2f}%>{max_impact:.2f}%)",
+                    liq_usd=order.entry_liquidity_usd,
+                    jupiter_price_impact_raw=price_impact_raw or None,
+                    pair_address=order.pair_address,
+                    dex_id=order.dex_id,
+                    router=order_resp.get("router") if isinstance(order_resp, dict) else None,
+                )
                 return {"executed": False, "reason": "E4A_PRICE_IMPACT_EXCEEDED"}
 
         if mode == "paper":

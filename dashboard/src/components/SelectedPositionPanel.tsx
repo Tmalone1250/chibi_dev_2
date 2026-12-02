@@ -285,8 +285,32 @@ export function SelectedPositionPanel({ position, vm, stale }: Props) {
             <dd className="tabular-nums text-slate-200">{vm.activeCooldowns.length}</dd>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <dt className="font-sans text-slate-400">Provider Usage</dt>
-            <dd className="text-slate-500">Provider usage not reported</dd>
+            <dt className="font-sans text-slate-400">Birdeye</dt>
+            <dd className="text-right text-slate-200">
+              {vm.providerTelemetry?.birdeye ? (
+                vm.providerTelemetry.birdeye.configured ? (
+                  <span className={vm.providerTelemetry.birdeye.cu_hard_stopped || vm.providerTelemetry.birdeye.active_backoff ? "text-amber-300" : "text-emerald-300"}>
+                    {vm.providerTelemetry.birdeye.requests_total} req · {vm.providerTelemetry.birdeye.cu_used_month.toLocaleString()} CU ({vm.providerTelemetry.birdeye.cu_budget_pct.toFixed(2)}%) · 429:{vm.providerTelemetry.birdeye.http_429_count} · WS:{vm.providerTelemetry.birdeye.ws_connected ? "on" : vm.providerTelemetry.birdeye.ws_status}
+                  </span>
+                ) : (
+                  <span className="text-amber-300">unconfigured (fallback active)</span>
+                )
+              ) : (
+                <span className="text-slate-500">not reported</span>
+              )}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <dt className="font-sans text-slate-400">GeckoTerminal</dt>
+            <dd className="text-right text-slate-300">
+              {vm.providerTelemetry?.geckoterminal ? (
+                <span className={vm.providerTelemetry.geckoterminal.active_backoff ? "text-amber-300" : "text-slate-300"}>
+                  {vm.providerTelemetry.geckoterminal.requests_last_60s}/{vm.providerTelemetry.geckoterminal.max_requests_per_window} (60s) · 429:{vm.providerTelemetry.geckoterminal.http_429_count}
+                </span>
+              ) : (
+                <span className="text-slate-500">not reported</span>
+              )}
+            </dd>
           </div>
         </dl>
 

@@ -143,7 +143,10 @@ class AgentConfig(BaseSettings):
     GEMINI_AUTONOMOUS_REASSESS_LIQ_DELTA_PCT: float = 10.0
     GEMINI_AUTONOMOUS_REASSESS_VOL_DELTA_PCT: float = 25.0
     GEMINI_AUTONOMOUS_REASSESS_BUY_RATIO_DELTA: float = 0.12
-    GEMINI_AUTONOMOUS_FAIR_SHARE_SLOTS: int = 3
+    GEMINI_AUTONOMOUS_FAIR_SHARE_SLOTS: int = 4
+    INTELLIGENCE_REVISION: str = "early_expansion_v1"
+    EARLY_EXPANSION_DORMANT_TTL_MINUTES: float = 45.0
+    TARGETED_QUOTE_ENRICHMENT_LIMIT: int = 4
 
     # --- Paper-Only AI_DIRECTED_ENTRY & Autonomous Position Manager ---
     AI_DIRECTED_ENTRY_ENABLED: bool = False
@@ -186,6 +189,26 @@ class AgentConfig(BaseSettings):
     GECKOTERMINAL_RATE_LIMIT_WINDOW_SECONDS: float = 60.0
     GECKOTERMINAL_OHLCV_ENRICHMENT_QUEUE_MAX: int = 32
     GECKOTERMINAL_BACKGROUND_ENRICH_PER_TICK: int = 2
+
+    # --- Birdeye Market Intelligence (Early Expansion V1) ---
+    BIRDEYE_ENABLED: bool = True
+    BIRDEYE_API_KEY: str = ""
+    BIRDEYE_BASE_URL: str = "https://public-api.birdeye.so"
+    BIRDEYE_WS_URL: str = "wss://public-api.birdeye.so/socket/solana"
+    BIRDEYE_WS_ENABLED: bool = False
+    BIRDEYE_RATE_LIMIT_RPS: float = 10.0
+    BIRDEYE_MAX_CONCURRENT_REQUESTS: int = 4
+    BIRDEYE_MONTHLY_CU_BUDGET: int = 2_500_000
+    BIRDEYE_CU_WARN_PCT: float = 0.80
+    BIRDEYE_CU_HARD_STOP_PCT: float = 0.95
+    BIRDEYE_ENRICH_QUEUE_MAX: int = 48
+    BIRDEYE_ENRICH_PER_TICK: int = 3
+    BIRDEYE_OHLCV_CACHE_SECONDS: float = 45.0
+    BIRDEYE_TXS_CACHE_SECONDS: float = 20.0
+    BIRDEYE_OVERVIEW_CACHE_SECONDS: float = 30.0
+    BIRDEYE_HOLDER_CACHE_SECONDS: float = 300.0
+    BIRDEYE_DISCOVERY_CACHE_SECONDS: float = 45.0
+    PAPER_MAX_ENTRY_PRICE_IMPACT_PCT: Optional[float] = 1.5
     MARKET_SNAPSHOT_HISTORY_MAX_POINTS: int = 30
     SCAN_POLL_SECONDS: float = 15.0
     MONITOR_POLL_SECONDS: float = 5.0
@@ -368,6 +391,14 @@ class AgentConfig(BaseSettings):
             return (self.MIN_MC_USD, self.MAX_MC_USD)
         return (self.AI_DIRECTED_MIN_MC_USD, self.AI_DIRECTED_MAX_MC_USD)
 
+    def effective_max_entry_price_impact_pct(self) -> Optional[float]:
+        """Use explicit MAX_ENTRY_PRICE_IMPACT_PCT if set, else paper experimental 1.5% cap in paper mode."""
+        if self.MAX_ENTRY_PRICE_IMPACT_PCT is not None:
+            return self.MAX_ENTRY_PRICE_IMPACT_PCT
+        if self.EXECUTION_MODE == "paper":
+            return self.PAPER_MAX_ENTRY_PRICE_IMPACT_PCT
+        return None
+
     def has_e4a_thresholds(self) -> bool:
         return any(
             v is not None
@@ -376,7 +407,7 @@ class AgentConfig(BaseSettings):
                 self.MAX_APPROVAL_PRICE_AGE_SECONDS,
                 self.MAX_QUOTE_AGE_SECONDS,
                 self.MAX_ACCEPTED_SLIPPAGE_BPS,
-                self.MAX_ENTRY_PRICE_IMPACT_PCT,
+                self.effective_max_entry_price_impact_pct(),
                 self.MAX_ENTRY_PRICE_DRIFT_PCT,
                 self.MAX_NEGATIVE_ENTRY_DRIFT_PCT,
                 self.MAX_WORST_CASE_ENTRY_DRIFT_PCT,

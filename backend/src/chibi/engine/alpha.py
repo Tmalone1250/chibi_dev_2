@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from chibi.clients.birdeye import BirdeyeClient
 from chibi.clients.dexscreener import (
     fetch_dexscreener_pairs_batched,
     pair_to_candidate,
@@ -598,6 +599,7 @@ async def run_alpha_node(
     decision_client: GeminiDecisionClient,
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
+    birdeye: BirdeyeClient | None = None,
     snapshots: MarketSnapshotStore | None = None,
 ) -> dict[str, Any]:
     """Evaluate safe watchlist candidates and emit at most one PendingOrder BUY."""
@@ -660,61 +662,82 @@ async def run_alpha_node(
 
         if cand.pair_address:
             if gemini_autonomous_active:
-                res5 = gecko.get_cached_ohlcv(cand.pair_address, aggregate=5, now_ts=now_ts)
-                if res5 is not None:
-                    ok5, _ = evaluate_ohlcv_provenance(
-                        res5, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
-                    )
-                    closed5 = normalize_and_filter_candles(res5.candles, bar_seconds=300, decision_ts=now_ts) if ok5 else []
-                    if ok5 and len(closed5) >= 12:
-                        candles = closed5
-                        tf = "5m"
-                        ohlcv_ok = True
-                        ohlcv_last_ok_at = res5.last_ok_at or now_ts
-                        ohlcv_source = res5.source
-                        ohlcv_status_by_mint[cand.mint] = "fresh_5m_candles"
-                        ohlcv_age_by_mint[cand.mint] = round(max(0.0, now_ts - ohlcv_last_ok_at), 1)
-                    else:
-                        res1 = gecko.get_cached_ohlcv(cand.pair_address, aggregate=1, now_ts=now_ts)
-                        ok1 = False
-                        closed1 = []
-                        if res1 is not None:
-                            ok1, _ = evaluate_ohlcv_provenance(
-                                res1, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
-                            )
-                            closed1 = normalize_and_filter_candles(res1.candles, bar_seconds=60, decision_ts=now_ts) if ok1 else []
-                        if ok1 and len(closed1) >= 15:
-                            candles = closed1
-                            tf = "1m_fallback"
+                be_res1 = (
+                    birdeye.get_cached_ohlcv(cand.pair_address, interval="1m", limit=60, now_ts=now_ts)
+                    if (birdeye is not None and birdeye.is_configured)
+                    else None
+                )
+                be_closed1 = (
+                    normalize_and_filter_candles(be_res1.candles, bar_seconds=60, decision_ts=now_ts)
+                    if be_res1 is not None
+                    else []
+                )
+                if be_res1 is not None and len(be_closed1) >= 15:
+                    candles = be_closed1
+                    tf = "1m_birdeye"
+                    ohlcv_ok = True
+                    ohlcv_last_ok_at = be_res1.last_ok_at or now_ts
+                    ohlcv_source = be_res1.source
+                    ohlcv_status_by_mint[cand.mint] = "birdeye_1m_candles"
+                    ohlcv_age_by_mint[cand.mint] = round(max(0.0, now_ts - ohlcv_last_ok_at), 1)
+                else:
+                    if birdeye is not None and birdeye.is_configured:
+                        birdeye.enqueue_enrichment(cand.mint, cand.pair_address, priority=1 if idx_e < 4 else 2, now_ts=now_ts)
+                    res5 = gecko.get_cached_ohlcv(cand.pair_address, aggregate=5, now_ts=now_ts)
+                    if res5 is not None:
+                        ok5, _ = evaluate_ohlcv_provenance(
+                            res5, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
+                        )
+                        closed5 = normalize_and_filter_candles(res5.candles, bar_seconds=300, decision_ts=now_ts) if ok5 else []
+                        if ok5 and len(closed5) >= 12:
+                            candles = closed5
+                            tf = "5m"
                             ohlcv_ok = True
-                            ohlcv_last_ok_at = res1.last_ok_at or now_ts
-                            ohlcv_source = res1.source
-                            ohlcv_status_by_mint[cand.mint] = "fresh_1m_fallback_candles"
+                            ohlcv_last_ok_at = res5.last_ok_at or now_ts
+                            ohlcv_source = res5.source
+                            ohlcv_status_by_mint[cand.mint] = "fresh_5m_candles"
                             ohlcv_age_by_mint[cand.mint] = round(max(0.0, now_ts - ohlcv_last_ok_at), 1)
                         else:
-                            if res1 is None:
-                                gecko.enqueue_ohlcv_enrichment(
-                                    cand.pair_address,
-                                    aggregate=1,
-                                    limit=30,
-                                    priority=1 if idx_e < 3 else 2,
-                                    allow_1m_fallback=False,
-                                    now_ts=now_ts,
+                            res1 = gecko.get_cached_ohlcv(cand.pair_address, aggregate=1, now_ts=now_ts)
+                            ok1 = False
+                            closed1 = []
+                            if res1 is not None:
+                                ok1, _ = evaluate_ohlcv_provenance(
+                                    res1, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
                                 )
-                            ohlcv_status_by_mint[cand.mint] = "insufficient_5m_1m_queued"
-                            ohlcv_age_by_mint[cand.mint] = None
-                else:
-                    gecko.enqueue_ohlcv_enrichment(
-                        cand.pair_address,
-                        aggregate=5,
-                        limit=30,
-                        priority=1 if idx_e < 3 else 2,
-                        now_ts=now_ts,
-                    )
-                    ohlcv_status_by_mint[cand.mint] = (
-                        "unavailable_backoff" if gecko.is_backoff_active(now_ts) else "unavailable_queued"
-                    )
-                    ohlcv_age_by_mint[cand.mint] = None
+                                closed1 = normalize_and_filter_candles(res1.candles, bar_seconds=60, decision_ts=now_ts) if ok1 else []
+                            if ok1 and len(closed1) >= 15:
+                                candles = closed1
+                                tf = "1m_fallback"
+                                ohlcv_ok = True
+                                ohlcv_last_ok_at = res1.last_ok_at or now_ts
+                                ohlcv_source = res1.source
+                                ohlcv_status_by_mint[cand.mint] = "fresh_1m_fallback_candles"
+                                ohlcv_age_by_mint[cand.mint] = round(max(0.0, now_ts - ohlcv_last_ok_at), 1)
+                            else:
+                                if res1 is None:
+                                    gecko.enqueue_ohlcv_enrichment(
+                                        cand.pair_address,
+                                        aggregate=1,
+                                        limit=30,
+                                        priority=1 if idx_e < 3 else 2,
+                                        allow_1m_fallback=False,
+                                        now_ts=now_ts,
+                                    )
+                                ohlcv_status_by_mint[cand.mint] = "insufficient_5m_1m_queued"
+                                ohlcv_age_by_mint[cand.mint] = None
+                    else:
+                        gecko.enqueue_ohlcv_enrichment(
+                            cand.pair_address,
+                            aggregate=5,
+                            limit=30,
+                            priority=1 if idx_e < 3 else 2,
+                            now_ts=now_ts,
+                        )
+                        ohlcv_status_by_mint[cand.mint] = (
+                            "unavailable_backoff" if gecko.is_backoff_active(now_ts) else "unavailable_queued"
+                        )
+                        ohlcv_age_by_mint[cand.mint] = None
             elif not gecko.is_backoff_active(now_ts):
                 res5 = await gecko.fetch_ohlcv(http_client, cand.pair_address, aggregate=5, limit=30)
                 ok5, _ = evaluate_ohlcv_provenance(
@@ -777,9 +800,26 @@ async def run_alpha_node(
             local_sig = compute_local_opportunity_signal(cand, breakout_score=bt_sc, leg2_score=leg2_sc)
             local_signal_by_mint[mint] = local_sig
 
+            snap_summary = (
+                snapshots.summarize(
+                    mint,
+                    pair_address=cand.pair_address,
+                    pool_age_seconds=cand.pair_age_seconds,
+                    trade_size_sol=config.TRADE_SIZE_SOL,
+                    paper_tx_fee_sol=config.PAPER_TX_FEE_SOL,
+                    now_ts=now_ts,
+                )
+                if snapshots is not None
+                else None
+            )
+            cur_market_state = str(snap_summary.get("market_state")) if isinstance(snap_summary, dict) else None
             prev_sc = entry.get("latest_scores") or {}
             need_fresh, r_reason = needs_fresh_autonomous_reassessment(
-                cand, prev_sc, now_ts=now_ts, config=config
+                cand,
+                prev_sc,
+                now_ts=now_ts,
+                config=config,
+                current_market_state=cur_market_state,
             )
             reassess_reason_by_mint[mint] = r_reason
             if need_fresh:
@@ -804,7 +844,10 @@ async def run_alpha_node(
                     "leg2_score": leg2_sc,
                     "ohlcv_status": ohlcv_status_by_mint.get(mint, "unavailable_optional_context"),
                     "ohlcv_age_seconds": ohlcv_age_by_mint.get(mint),
-                    "sampled_observations": snapshots.summarize(mint, pair_address=cand.pair_address, now_ts=now_ts) if snapshots is not None else None,
+                    "sampled_observations": snap_summary,
+                    "trade_size_sol": config.TRADE_SIZE_SOL,
+                    "paper_tx_fee_sol": config.PAPER_TX_FEE_SOL,
+                    "quote_price_impact_pct": None,
                     "prev_supplied_context": prev_sc.get("supplied_context") or {},
                     "seconds_since_prev_assessment": sec_since_prev,
                 }
@@ -821,6 +864,30 @@ async def run_alpha_node(
                 decisions[mint] = reused
 
         if to_assess:
+            # Targeted Jupiter quote enrichment only for top promising candidates (avoids quoting entire universe)
+            quote_limit = max(0, int(config.TARGETED_QUOTE_ENRICHMENT_LIMIT))
+            min_liq_q = config.gemini_autonomous_min_liquidity_usd()
+            quoted = 0
+            for qcand in to_assess:
+                if quoted >= quote_limit:
+                    break
+                if qcand.liquidity_usd < min_liq_q or not qcand.pair_address:
+                    continue
+                quoted += 1
+                try:
+                    q_resp = await jupiter.fetch_swap_order(
+                        http_client,
+                        input_mint="So11111111111111111111111111111111111111112",
+                        output_mint=qcand.mint,
+                        amount_atomic=int(round(config.TRADE_SIZE_SOL * 1e9)),
+                    )
+                    if isinstance(q_resp, dict) and q_resp.get("priceImpactPct") is not None:
+                        raw_imp = float(q_resp["priceImpactPct"])
+                        imp_pct = abs(raw_imp) * 100.0 if (raw_imp < 0 and abs(raw_imp) <= 1.0) else abs(raw_imp)
+                        if math.isfinite(imp_pct):
+                            history_by_mint[qcand.mint]["quote_price_impact_pct"] = round(imp_pct, 3)
+                except Exception:
+                    pass
             fresh_decisions = await decision_client.evaluate_autonomous_batch(
                 to_assess, config=config, history_by_mint=history_by_mint
             )
@@ -1188,8 +1255,10 @@ async def run_alpha_node(
     approved_pool.sort(
         key=lambda item: (
             item[2].action_confidence,
-            item[2].narrative_strength + item[2].momentum_quality,
-            -item[2].is_copycat_vamp,
+            (item[2].continuation_quality + item[2].entry_timing_quality - item[2].exhaustion_risk)
+            if gemini_autonomous_active
+            else (item[2].narrative_strength + item[2].momentum_quality),
+            0.0 if gemini_autonomous_active else -item[2].is_copycat_vamp,
         ),
         reverse=True,
     )

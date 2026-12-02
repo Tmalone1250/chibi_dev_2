@@ -103,6 +103,9 @@ export interface WatchlistSlot {
   dist_from_1h_high_pct: number | null;
   discovery_source: string;
   jup_organic_score: number | null;
+  market_state?: string | null;
+  market_state_summary?: Record<string, unknown> | null;
+  intelligence_revision?: string | null;
   x_mentions: number;
   whale_buys: number;
   status: "APPROVED" | "READY" | "SOAKING" | "BLOCKED" | string;
@@ -451,6 +454,8 @@ export interface TelemetryPayload {
   pending_proposals_count?: number;
   enabled_chart_strategies?: string[];
   entry_mode?: "GEMINI_AUTONOMOUS_ENTRY" | "AI_DIRECTED_ENTRY" | "LEGACY_DETERMINISTIC" | string;
+  intelligence_revision?: string | null;
+  paper_max_entry_price_impact_pct?: number | null;
   gemini_autonomous_entry_enabled?: boolean;
   gemini_autonomous_min_confidence?: number;
   gemini_autonomous_min_liquidity_usd?: number;
@@ -487,6 +492,34 @@ export interface TelemetryPayload {
   closed_trades_summary?: ClosedTradesSummary;
   ai_only_closed_trades_summary?: ClosedTradesSummary;
   active_cooldowns: Array<{ mint: string; expires_at: string; reason: string }>;
+  provider_telemetry?: {
+    birdeye?: {
+      enabled: boolean;
+      configured: boolean;
+      requests_total: number;
+      cache_hits: number;
+      dedup_hits: number;
+      http_429_count: number;
+      active_backoff: boolean;
+      backoff_remaining_seconds: number;
+      cu_used_month: number;
+      cu_monthly_budget: number;
+      cu_budget_pct: number;
+      cu_hard_stopped: boolean;
+      ws_enabled: boolean;
+      ws_connected: boolean;
+      ws_status: string;
+    } | null;
+    geckoterminal?: {
+      requests_last_60s: number;
+      max_requests_per_window: number;
+      http_429_count: number;
+      active_backoff: boolean;
+      backoff_remaining_seconds: number;
+      enrichment_queue_depth: number;
+    } | null;
+    gemini_decisions?: Record<string, unknown> | null;
+  } | null;
   updated_at: string;
 }
 

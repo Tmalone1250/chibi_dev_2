@@ -15,6 +15,7 @@ from chibi.api.exports import build_exports_router
 from chibi.api.telemetry import build_telemetry_router
 from chibi.api.terminal import build_terminal_router
 from chibi.api.webhooks import build_webhooks_router
+from chibi.clients.birdeye import BirdeyeClient
 from chibi.clients.geckoterminal import GeckoTerminalClient
 from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.helius import HeliusClient
@@ -35,6 +36,7 @@ def create_app(
     jupiter: Optional[JupiterClient] = None,
     helius: Optional[HeliusClient] = None,
     gecko: Optional[GeckoTerminalClient] = None,
+    birdeye: Optional[BirdeyeClient] = None,
     safety_gate: Optional[SafetyGate] = None,
     outcome_tracker: Optional[OutcomeTracker] = None,
     decision_client: Optional[GeminiDecisionClient] = None,
@@ -101,7 +103,7 @@ def create_app(
 
     auth_dep = [Depends(verify_telemetry_auth)]
     app.include_router(
-        build_telemetry_router(cfg, database, helius_client, gecko_client, decision_client=decision_client),
+        build_telemetry_router(cfg, database, helius_client, gecko_client, birdeye=birdeye, decision_client=decision_client),
         dependencies=auth_dep,
     )
     app.include_router(

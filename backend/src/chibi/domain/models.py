@@ -98,6 +98,12 @@ class AlphaDecision(BaseModel):
     narrative_strength: float = 0.0
     momentum_quality: float = 0.0
     is_copycat_vamp: float = 0.0
+    continuation_quality: float = 0.0
+    entry_timing_quality: float = 0.0
+    exhaustion_risk: float = 0.0
+    market_state: Optional[str] = None
+    intelligence_revision: Optional[str] = None
+    estimated_friction_pct: Optional[float] = None
     action: Literal["BUY", "WATCH", "REJECT"] = "WATCH"
     action_confidence: float = 0.0
     rationale: str = ""

@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 import httpx
 
+from chibi.clients.birdeye import BirdeyeClient
 from chibi.clients.dexscreener import (
     fetch_dexscreener_discovery_mints,
     fetch_dexscreener_pairs_batched,
@@ -37,48 +38,100 @@ def compute_candidate_rank_score(
     prev_liq_usd: Optional[float] = None,
     prev_mc_usd: Optional[float] = None,
     is_new_discovery: bool = False,
+    market_state_summary: Optional[dict[str, Any]] = None,
+    trade_size_sol: float = 0.1,
 ) -> float:
-    """Rank candidates by relative volume acceleration, momentum, buy pressure, liquidity growth & recency."""
-    # 1. Relative volume acceleration (5m annualized vs 1h)
+    """Trajectory-aware opportunity ranking: favors emerging/early expansion, pullback recovery, and low friction."""
+    ms = market_state_summary or {}
+    state = str(ms.get("market_state") or "")
+
+    # 1. Market-state trajectory bonus / overextension adjustment
+    state_pts_map = {
+        "EARLY_EXPANSION": 18.0,
+        "CONTINUATION": 15.0,
+        "EMERGING": 10.0,
+        "DORMANT": 4.0,
+        "INSUFFICIENT_EVIDENCE": 5.0,
+        "OVEREXTENDED": -12.0,
+        "DISTRIBUTION": -18.0,
+    }
+    state_pts = state_pts_map.get(state, 4.0)
+
+    # 2. Developing volume acceleration (reward steady ramp without rewarding isolated spikes alone)
     vol_accel = (cand.volume_5m_usd * 12.0) / max(cand.volume_1h_usd, 1.0)
-    accel_pts = min(30.0, max(0.0, vol_accel * 10.0))
+    accel_pts = min(18.0, max(0.0, vol_accel * 6.0))
+    vol_prog = ms.get("sampled_vol_1h_change_pct")
+    if isinstance(vol_prog, (int, float)) and vol_prog > 0:
+        accel_pts += min(8.0, vol_prog / 15.0)
 
-    # 2. Price momentum (5m + 1h)
-    mom_5m = max(-10.0, min(20.0, cand.price_change_5m_pct * 0.8))
-    mom_1h = max(-5.0, min(15.0, cand.price_change_1h_pct * 0.15))
+    # 3. Price momentum: sweet spot 2%..25%, penalize severe >35% vertical spikes
+    if cand.price_change_5m_pct <= 0:
+        mom_5m = max(-8.0, cand.price_change_5m_pct * 0.4)
+    elif cand.price_change_5m_pct <= 25.0:
+        mom_5m = min(16.0, cand.price_change_5m_pct * 0.65)
+    elif cand.price_change_5m_pct <= 40.0:
+        mom_5m = 14.0 - (cand.price_change_5m_pct - 25.0) * 0.4
+    else:
+        mom_5m = max(-6.0, 8.0 - (cand.price_change_5m_pct - 40.0) * 0.35)
+    mom_1h = max(-4.0, min(10.0, cand.price_change_1h_pct * 0.10))
 
-    # 3. Buy/sell pressure
+    # 4. Constructive pullback & recovery structure
+    struct_pts = 0.0
+    pb_cnt = int(ms.get("pullback_count") or 0)
+    dist_hi = ms.get("dist_from_recent_high_pct")
+    if pb_cnt >= 1 and isinstance(dist_hi, (int, float)) and -12.0 <= dist_hi <= -1.5:
+        struct_pts += 10.0
+    elif isinstance(dist_hi, (int, float)) and dist_hi >= -0.5 and cand.price_change_5m_pct >= 30.0:
+        struct_pts -= 6.0
+
+    # 5. Buy/sell participation & Birdeye real swap flow
     tot_5m = cand.buys_5m + cand.sells_5m
     buy_ratio = (cand.buys_5m / tot_5m) if tot_5m > 0 else 0.5
-    pressure_pts = max(0.0, (buy_ratio - 0.35) * 40.0) if tot_5m >= 3 else 5.0
+    pressure_pts = max(0.0, min(14.0, (buy_ratio - 0.38) * 35.0)) if tot_5m >= 3 else 4.0
+    imbal = ms.get("buy_sell_imbalance")
+    buyers = ms.get("distinct_buyers")
+    if isinstance(imbal, (int, float)):
+        pressure_pts += max(-8.0, min(8.0, imbal * 12.0))
+    if isinstance(buyers, int) and buyers >= 8:
+        pressure_pts += min(6.0, buyers * 0.3)
 
-    # 4. Liquidity depth & growth
-    liq_pts = min(12.0, (cand.liquidity_usd / 25_000.0) * 6.0)
-    liq_growth_pts = 0.0
-    if prev_liq_usd and prev_liq_usd > 0 and cand.liquidity_usd > prev_liq_usd:
-        liq_growth_pts = min(10.0, ((cand.liquidity_usd - prev_liq_usd) / prev_liq_usd) * 50.0)
+    # 6. Liquidity depth, excess LP growth beyond AMM scaling, and execution friction
+    liq_pts = min(10.0, (cand.liquidity_usd / 25_000.0) * 6.0)
+    excess_liq = ms.get("excess_liq_change_pct")
+    if isinstance(excess_liq, (int, float)) and excess_liq > 1.0:
+        liq_pts += min(8.0, excess_liq * 0.8)
+    elif prev_liq_usd and prev_liq_usd > 0 and cand.liquidity_usd > prev_liq_usd:
+        liq_pts += min(5.0, ((cand.liquidity_usd - prev_liq_usd) / prev_liq_usd) * 25.0)
 
-    # 5. Recency & material improvement bonus (prevents stale occupants from starving new discoveries)
+    est_imp = ms.get("estimated_impact_pct")
+    if not isinstance(est_imp, (int, float)) and cand.liquidity_usd > 0:
+        est_imp = ((trade_size_sol * 150.0) / max(cand.liquidity_usd * 0.5, 1.0)) * 100.0
+    friction_pts = 0.0
+    if isinstance(est_imp, (int, float)):
+        if est_imp <= 1.5:
+            friction_pts = 8.0
+        elif est_imp > 3.0:
+            friction_pts = -min(15.0, (est_imp - 3.0) * 2.5)
+
+    # 7. Recency & source bonus
     recency_pts = 0.0
-    if cand.pair_age_seconds <= 3600.0:
-        recency_pts += 12.0
-    elif cand.pair_age_seconds <= 14400.0:
+    if 180.0 <= cand.pair_age_seconds <= 3600.0:
+        recency_pts += 10.0
+    elif cand.pair_age_seconds < 180.0:
         recency_pts += 6.0
+    elif cand.pair_age_seconds <= 14400.0:
+        recency_pts += 5.0
     if is_new_discovery:
         recency_pts += 8.0
-    if prev_mc_usd and prev_mc_usd > 0 and cand.market_cap_usd > prev_mc_usd * 1.05:
-        recency_pts += 6.0
-
-    # 6. Source signal bonus (whale / X / boost)
-    signal_pts = 0.0
     if cand.discovery_source in ("WHALE", "X"):
-        signal_pts += 10.0
-    elif cand.discovery_source == "GECKO_NEW_POOLS":
-        signal_pts += 6.0
+        recency_pts += 8.0
+    elif cand.discovery_source in ("GECKO_NEW_POOLS", "BIRDEYE_NEW_LISTINGS"):
+        recency_pts += 6.0
     if cand.boost_amount > 0:
-        signal_pts += min(6.0, cand.boost_amount / 100.0)
+        recency_pts += min(4.0, cand.boost_amount / 100.0)
 
-    return round(max(0.0, accel_pts + mom_5m + mom_1h + pressure_pts + liq_pts + liq_growth_pts + recency_pts + signal_pts), 2)
+    total = state_pts + accel_pts + mom_5m + mom_1h + struct_pts + pressure_pts + liq_pts + friction_pts + recency_pts
+    return round(max(0.0, total), 2)
 
 
 def screen_observation_candidate(
@@ -110,6 +163,7 @@ async def run_scanner_node(
     http_client: httpx.AsyncClient,
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
+    birdeye: Optional[BirdeyeClient] = None,
     snapshots: Optional[MarketSnapshotStore] = None,
 ) -> dict[str, Any]:
     """Discover candidates across free-tier sources, screen broadly, and maintain a dynamically ranked queue."""
@@ -170,8 +224,15 @@ async def run_scanner_node(
         liq = float(cand.get("liquidity_usd") or 0.0)
         vamp = float(scores.get("is_copycat_vamp") or 0.0)
         dist_1h = entry.get("dist_from_1h_high_pct")
+        m_state = str(entry.get("market_state") or (entry.get("market_state_summary") or {}).get("market_state") or "")
+        dormant_retain = liq >= 10_000.0 and m_state in ("DORMANT", "EMERGING", "EARLY_EXPANSION", "CONTINUATION")
         coiling = liq >= 40_000.0 and vamp < 0.65 and dist_1h is not None and dist_1h <= 0.05
-        stale_limit = max(25.0, config.STALE_WATCH_TIMEOUT_MINUTES) if coiling else config.STALE_WATCH_TIMEOUT_MINUTES
+        if dormant_retain:
+            stale_limit = max(config.EARLY_EXPANSION_DORMANT_TTL_MINUTES, config.STALE_WATCH_TIMEOUT_MINUTES)
+        elif coiling:
+            stale_limit = max(25.0, config.STALE_WATCH_TIMEOUT_MINUTES)
+        else:
+            stale_limit = config.STALE_WATCH_TIMEOUT_MINUTES
 
         if age_min >= stale_limit:
             db.remove_from_watchlist(mint)
@@ -223,6 +284,13 @@ async def run_scanner_node(
     jup_tokens = await jupiter.fetch_discovery_mints(http_client)
     jup_meta_by_mint: dict[str, dict[str, Any]] = {t["mint"]: t for t in jup_tokens if t.get("mint")}
     _add_mints(list(jup_meta_by_mint.keys()), "JUPITER")
+
+    if birdeye is not None and birdeye.is_configured:
+        birdeye_mints = await birdeye.fetch_new_listings(
+            http_client,
+            min_liquidity=config.OBSERVATION_MIN_LIQUIDITY_USD,
+        )
+        _add_mints(birdeye_mints, "BIRDEYE_NEW_LISTINGS")
 
     gecko_new_mints = await gecko.fetch_new_pools_mints(http_client)
     _add_mints(gecko_new_mints, "GECKO_NEW_POOLS")
@@ -352,11 +420,39 @@ async def run_scanner_node(
         admitted, disp, reason = screen_observation_candidate(cand, config=config)
         prev_entry = kept_watchlist.get(mint)
         prev_cand = (prev_entry or {}).get("candidate") or {}
+        if admitted and snapshots is not None:
+            snapshots.record(
+                mint,
+                pair_address=cand.pair_address,
+                market_data_source="dexscreener_pinned_pair",
+                price_usd=cand.price_usd,
+                market_cap_usd=cand.market_cap_usd,
+                liquidity_usd=cand.liquidity_usd,
+                volume_1h_usd=cand.volume_1h_usd,
+                volume_5m_usd=cand.volume_5m_usd,
+                buys_5m=cand.buys_5m,
+                sells_5m=cand.sells_5m,
+                ts=now_ts,
+            )
+        snap_summary = (
+            snapshots.summarize(
+                mint,
+                pair_address=cand.pair_address,
+                pool_age_seconds=cand.pair_age_seconds,
+                trade_size_sol=config.TRADE_SIZE_SOL,
+                paper_tx_fee_sol=config.PAPER_TX_FEE_SOL,
+                now_ts=now_ts,
+            )
+            if (admitted and snapshots is not None and cand.pair_address)
+            else None
+        )
         rank_score = compute_candidate_rank_score(
             cand,
             prev_liq_usd=prev_cand.get("liquidity_usd"),
             prev_mc_usd=prev_cand.get("market_cap_usd"),
             is_new_discovery=(prev_entry is None),
+            market_state_summary=snap_summary,
+            trade_size_sol=config.TRADE_SIZE_SOL,
         )
 
         if not admitted:
@@ -381,20 +477,6 @@ async def run_scanner_node(
             continue
 
         eligible[mint] = (cand, rank_score)
-        if snapshots is not None:
-            snapshots.record(
-                mint,
-                pair_address=cand.pair_address,
-                market_data_source="dexscreener_pinned_pair",
-                price_usd=cand.price_usd,
-                market_cap_usd=cand.market_cap_usd,
-                liquidity_usd=cand.liquidity_usd,
-                volume_1h_usd=cand.volume_1h_usd,
-                volume_5m_usd=cand.volume_5m_usd,
-                buys_5m=cand.buys_5m,
-                sells_5m=cand.sells_5m,
-                ts=now_ts,
-            )
         if prev_entry is None:
             telemetry_events.append(
                 {
@@ -474,8 +556,22 @@ async def run_scanner_node(
     # 5. Upsert top MAX_TRACKED_CANDIDATES into active_watchlist in a single batched transaction
     raw_candidates_out: list[dict[str, Any]] = []
     batch_entries: list[dict[str, Any]] = []
-    for mint, (cand, rscore) in selected:
+    for idx_sel, (mint, (cand, rscore)) in enumerate(selected):
+        if birdeye is not None and birdeye.is_configured and cand.pair_address and idx_sel < 15:
+            birdeye.enqueue_enrichment(mint, cand.pair_address, priority=1 if idx_sel < 5 else 2, now_ts=now_ts)
         prev_entry = kept_watchlist.get(mint)
+        snap_summary = (
+            snapshots.summarize(
+                mint,
+                pair_address=cand.pair_address,
+                pool_age_seconds=cand.pair_age_seconds,
+                trade_size_sol=config.TRADE_SIZE_SOL,
+                paper_tx_fee_sol=config.PAPER_TX_FEE_SOL,
+                now_ts=now_ts,
+            )
+            if (snapshots is not None and cand.pair_address)
+            else None
+        )
         peak_mc = max(float((prev_entry or {}).get("peak_mc") or 0.0), cand.market_cap_usd)
         low_mc = min(float((prev_entry or {}).get("low_mc") or cand.market_cap_usd), cand.market_cap_usd)
         entry_liq = float((prev_entry or {}).get("entry_liquidity_usd") or cand.liquidity_usd)
@@ -509,6 +605,8 @@ async def run_scanner_node(
                 "discovery_source": cand.discovery_source,
                 "jup_organic_score": cand.jup_organic_score,
                 "jup_meta": cand.jup_meta,
+                "market_state": (snap_summary or {}).get("market_state", "INSUFFICIENT_EVIDENCE"),
+                "market_state_summary": snap_summary,
                 "candidate": cand.model_dump(),
             }
         )

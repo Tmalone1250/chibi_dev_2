@@ -12,6 +12,7 @@ import httpx
 import uvicorn
 
 from chibi.api.app import create_app
+from chibi.clients.birdeye import BirdeyeClient
 from chibi.clients.geckoterminal import GeckoTerminalClient
 from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.helius import HeliusClient
@@ -60,6 +61,7 @@ async def run_autonomous_loop(
     http_client: httpx.AsyncClient,
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
+    birdeye: BirdeyeClient | None = None,
     safety_gate: SafetyGate,
     decision_client: GeminiDecisionClient,
     snapshots: MarketSnapshotStore,
@@ -73,6 +75,7 @@ async def run_autonomous_loop(
         http_client=http_client,
         jupiter=jupiter,
         gecko=gecko,
+        birdeye=birdeye,
         safety_gate=safety_gate,
         snapshots=snapshots,
     )
@@ -271,6 +274,33 @@ async def run_gecko_enrichment_worker(
         raise
 
 
+async def run_birdeye_enrichment_worker(
+    *,
+    config: AgentConfig,
+    birdeye: BirdeyeClient,
+    http_client: httpx.AsyncClient,
+    snapshots: MarketSnapshotStore,
+    poll_seconds: float = 2.0,
+) -> None:
+    """Independent supervised async worker draining Birdeye 1m OHLCV, swap flow, and holder enrichment."""
+    try:
+        while True:
+            try:
+                await birdeye.process_enrichment_queue(
+                    http_client,
+                    snapshots=snapshots,
+                    max_items=config.BIRDEYE_ENRICH_PER_TICK,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Birdeye enrichment worker error: %s", exc)
+            await asyncio.sleep(poll_seconds)
+    except asyncio.CancelledError:
+        logger.info("[BirdeyeWorker] Shutting down cleanly")
+        raise
+
+
 async def run_whale_loop(
     *,
     config: AgentConfig,
@@ -318,6 +348,7 @@ async def async_main() -> None:
     )
     jupiter = JupiterClient(config)
     gecko = GeckoTerminalClient(config)
+    birdeye = BirdeyeClient(config)
     helius = HeliusClient(config)
     safety_gate = SafetyGate(config, jupiter)
     tracker = OutcomeTracker(db)
@@ -349,6 +380,7 @@ async def async_main() -> None:
         jupiter=jupiter,
         helius=helius,
         gecko=gecko,
+        birdeye=birdeye,
         safety_gate=safety_gate,
         outcome_tracker=tracker,
         decision_client=decision_client,
@@ -370,6 +402,7 @@ async def async_main() -> None:
                 http_client=http_client,
                 jupiter=jupiter,
                 gecko=gecko,
+                birdeye=birdeye,
                 safety_gate=safety_gate,
                 decision_client=decision_client,
                 snapshots=snapshots,
@@ -384,6 +417,7 @@ async def async_main() -> None:
                 http_client=http_client,
                 jupiter=jupiter,
                 gecko=gecko,
+                birdeye=birdeye,
                 safety_gate=safety_gate,
                 decision_client=decision_client,
                 snapshots=snapshots,
@@ -397,6 +431,15 @@ async def async_main() -> None:
                 http_client=http_client,
             ),
             name="chibi-gecko-enrichment-worker",
+        ),
+        asyncio.create_task(
+            run_birdeye_enrichment_worker(
+                config=config,
+                birdeye=birdeye,
+                http_client=http_client,
+                snapshots=snapshots,
+            ),
+            name="chibi-birdeye-enrichment-worker",
         ),
         asyncio.create_task(
             run_outcome_tracker_loop(tracker, config, http_client),

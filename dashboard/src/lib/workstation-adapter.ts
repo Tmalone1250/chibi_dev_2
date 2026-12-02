@@ -21,6 +21,11 @@ export interface DecisionInspectorData {
   cacheAgeSeconds: number | null;
   narrativeStrength: number | null;
   momentumQuality: number | null;
+  continuationQuality: number | null;
+  entryTimingQuality: number | null;
+  exhaustionRisk: number | null;
+  marketState: string | null;
+  estimatedFrictionPct: number | null;
   vampScore: number | null;
   vampClassification: string | null;
   returnedScores: Record<string, unknown> | null;
@@ -96,6 +101,8 @@ export interface WorkstationCandidate {
   vampClassification: string | null;
   vampEvidenceStatus: string | null;
   fromNarrativeCache: boolean;
+  marketState: string | null;
+  marketStateSummary: Record<string, unknown> | null;
   inspector: DecisionInspectorData | null;
   // Retained purely for optional expandable diagnostics
   legacySetupType: string;
@@ -159,6 +166,7 @@ export interface WorkstationViewModel {
   performance: WorkstationPerformanceSummary;
   activeCooldowns: Array<{ mint: string; expires_at: string; reason: string }>;
   discoveryFunnel: DiscoveryFunnelStats | null;
+  providerTelemetry: TelemetryPayload["provider_telemetry"] | null;
   xDiscovery: TelemetryPayload["x_discovery"] | null;
   whaleDiscovery: TelemetryPayload["whale_discovery"] | null;
 }
@@ -211,6 +219,11 @@ function extractInspector(sc: Record<string, unknown> | null | undefined): Decis
     cacheAgeSeconds: isFiniteNum(sc.cache_age_seconds) ? sc.cache_age_seconds : null,
     narrativeStrength: isFiniteNum(sc.narrative_strength) ? sc.narrative_strength : null,
     momentumQuality: isFiniteNum(sc.momentum_quality) ? sc.momentum_quality : null,
+    continuationQuality: isFiniteNum(sc.continuation_quality) ? sc.continuation_quality : null,
+    entryTimingQuality: isFiniteNum(sc.entry_timing_quality) ? sc.entry_timing_quality : null,
+    exhaustionRisk: isFiniteNum(sc.exhaustion_risk) ? sc.exhaustion_risk : null,
+    marketState: typeof sc.market_state === "string" ? sc.market_state : null,
+    estimatedFrictionPct: isFiniteNum(sc.estimated_friction_pct) ? sc.estimated_friction_pct : null,
     vampScore: isFiniteNum(sc.is_copycat_vamp) ? sc.is_copycat_vamp : null,
     vampClassification: typeof sc.vamp_classification === "string" ? sc.vamp_classification : null,
     returnedScores: asRecord(sc.returned_scores),
@@ -411,6 +424,8 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
       vampClassification: w.scores?.vamp_classification ?? null,
       vampEvidenceStatus: w.scores?.vamp_evidence_status ?? null,
       fromNarrativeCache: Boolean(w.scores?.from_narrative_cache),
+      marketState: w.market_state ?? null,
+      marketStateSummary: w.market_state_summary ?? null,
       inspector: extractInspector((w.scores ?? null) as Record<string, unknown> | null),
       legacySetupType: w.setup_type || "NONE",
       legacyLeg2Score: isFiniteNum(w.leg2_score) ? w.leg2_score : null,
@@ -520,6 +535,7 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
     },
     activeCooldowns: Array.isArray(payload.active_cooldowns) ? payload.active_cooldowns : [],
     discoveryFunnel: payload.discovery_funnel ?? null,
+    providerTelemetry: payload.provider_telemetry ?? null,
     xDiscovery: payload.x_discovery ?? null,
     whaleDiscovery: payload.whale_discovery ?? null,
   };

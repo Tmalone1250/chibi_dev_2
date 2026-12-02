@@ -139,6 +139,43 @@ function DecisionInspectorPanel({ inspector }: { inspector: DecisionInspectorDat
         </div>
       </div>
 
+      {/* Early-Expansion Intelligence Metrics & Trajectory */}
+      {(inspector.marketState || inspector.continuationQuality !== null || inspector.suppliedContext) && (
+        <div className="grid grid-cols-1 gap-1.5 rounded border border-slate-800/80 bg-slate-900/50 p-2 text-[10px] sm:grid-cols-2">
+          <div className="space-y-0.5">
+            <div>
+              <span className="text-slate-500">Market State:</span>{" "}
+              <span className="font-semibold text-sky-300">{inspector.marketState ?? "—"}</span>
+              {inspector.estimatedFrictionPct !== null && (
+                <span className="ml-2 text-slate-400">
+                  Friction: <span className="text-amber-300">{inspector.estimatedFrictionPct.toFixed(2)}%</span>
+                </span>
+              )}
+            </div>
+            <div>
+              <span className="text-slate-500">Scores:</span>{" "}
+              Cont <span className="text-slate-200">{inspector.continuationQuality?.toFixed(1) ?? "—"}</span> ·
+              Timing <span className="text-slate-200">{inspector.entryTimingQuality?.toFixed(1) ?? "—"}</span> ·
+              ExhRisk <span className="text-slate-200">{inspector.exhaustionRisk?.toFixed(1) ?? "—"}</span>
+            </div>
+          </div>
+          {(() => {
+            const ctx = (inspector.suppliedContext ?? {}) as Record<string, unknown>;
+            const samp = (ctx.sampled_observations ?? null) as Record<string, unknown> | null;
+            return (
+              <div className="space-y-0.5 text-slate-400">
+                <div>
+                  Traj: 1m={formatGateValue(samp?.price_change_1m_pct)}% · 5m={formatGateValue(samp?.price_change_5m_pct ?? ctx.price_change_5m_pct)}% · VolChg={formatGateValue(samp?.sampled_vol_1h_change_pct)}%
+                </div>
+                <div>
+                  Flow: Imbal={formatGateValue(samp?.buy_sell_imbalance)} · Buyers={formatGateValue(samp?.distinct_buyers)} · Sellers={formatGateValue(samp?.distinct_sellers)} · Src={formatGateValue(ctx.ohlcv_status)} ({formatGateValue(samp?.latest_sample_age_seconds)}s)
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
       {/* Mandatory Restrictions & Advisory Conditions */}
       {inspector.eligibilityGates.length > 0 && (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -398,6 +435,11 @@ export function CandidateAndDecisionsRow({
                             <span className="rounded bg-slate-800 px-1 py-0.5 text-[10px] text-slate-400">
                               {c.discoverySource}
                             </span>
+                            {c.marketState && c.marketState !== "INSUFFICIENT_EVIDENCE" && (
+                              <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1 py-0.5 text-[9px] text-sky-300">
+                                {c.marketState}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] text-slate-500" title={c.mint}>
                             {truncateAddress(c.mint)}

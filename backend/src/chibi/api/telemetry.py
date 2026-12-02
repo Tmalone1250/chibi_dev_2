@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter
 
+from chibi.clients.birdeye import BirdeyeClient
 from chibi.clients.geckoterminal import GeckoTerminalClient
 from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.helius import HeliusClient
@@ -80,6 +81,7 @@ def build_telemetry_router(
     helius: HeliusClient,
     gecko: GeckoTerminalClient,
     *,
+    birdeye: BirdeyeClient | None = None,
     decision_client: GeminiDecisionClient | None = None,
 ) -> APIRouter:
     router = APIRouter()
@@ -161,6 +163,9 @@ def build_telemetry_router(
                     "dist_from_1h_high_pct": entry.get("dist_from_1h_high_pct"),
                     "discovery_source": entry.get("discovery_source") or "DEXSCREENER",
                     "jup_organic_score": entry.get("jup_organic_score"),
+                    "market_state": entry.get("market_state") or (entry.get("market_state_summary") or {}).get("market_state") or "INSUFFICIENT_EVIDENCE",
+                    "market_state_summary": entry.get("market_state_summary"),
+                    "intelligence_revision": cfg.INTELLIGENCE_REVISION,
                     "x_mentions": int(sig["mention_count"]) if sig else 0,
                     "whale_buys": int(wh["buy_count"]) if wh else 0,
                     "status": slot_status,
@@ -284,6 +289,8 @@ def build_telemetry_router(
             "pending_proposals_count": pending_proposals_count,
             "enabled_chart_strategies": sorted(cfg.enabled_chart_strategies()),
             "entry_mode": cfg.active_entry_mode(),
+            "intelligence_revision": cfg.INTELLIGENCE_REVISION,
+            "paper_max_entry_price_impact_pct": cfg.effective_max_entry_price_impact_pct(),
             "gemini_autonomous_entry_enabled": cfg.is_gemini_autonomous_active(),
             "gemini_autonomous_min_confidence": cfg.GEMINI_AUTONOMOUS_MIN_CONFIDENCE,
             "gemini_autonomous_min_liquidity_usd": cfg.gemini_autonomous_min_liquidity_usd(),
@@ -339,6 +346,7 @@ def build_telemetry_router(
             "ai_only_closed_trades_summary": ai_only_summary,
             "discovery_funnel": discovery_funnel,
             "provider_telemetry": {
+                "birdeye": birdeye.get_telemetry_snapshot(now_ts=now_dt.timestamp()) if birdeye else None,
                 "geckoterminal": gecko.get_telemetry_snapshot(now_ts=now_dt.timestamp()),
                 "gemini_decisions": decision_client.get_telemetry_snapshot() if decision_client else None,
             },

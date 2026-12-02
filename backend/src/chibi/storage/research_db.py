@@ -575,6 +575,7 @@ class ResearchDatabase:
         pt = telemetry_payload.get("provider_telemetry")
         if isinstance(pt, dict):
             pt_map = {
+                "birdeye": "birdeye",
                 "geckoterminal": "geckoterminal",
                 "gemini_decisions": "gemini",
                 "gemini": "gemini",
