@@ -418,7 +418,6 @@ async def async_main() -> None:
                 http_client=http_client,
                 jupiter=jupiter,
                 gecko=gecko,
-                birdeye=birdeye,
                 safety_gate=safety_gate,
                 decision_client=decision_client,
                 snapshots=snapshots,
