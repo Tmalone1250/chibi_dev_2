@@ -301,7 +301,10 @@ async def _execute_buy(
 
         buy_reason = order.reason
         if order.override_strategy_cooldown and order.cooldown_overridden_reason:
-            buy_reason = f"{order.reason} [COOLDOWN_OVERRIDE:{order.cooldown_overridden_reason}]"
+            buy_reason = f"{buy_reason} [COOLDOWN_OVERRIDE:{order.cooldown_overridden_reason}]"
+        if order.low_volume_advisory:
+            vol_str = f"${order.volume_1h_at_entry_usd:,.0f}" if order.volume_1h_at_entry_usd is not None else "LOW"
+            buy_reason = f"{buy_reason} [LOW_VOLUME_1H_ADVISORY:{vol_str}]"
 
         st = ledger.apply_trade_settlement(
             lane=order.lane,

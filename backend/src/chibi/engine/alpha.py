@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -78,12 +79,29 @@ def evaluate_ai_directed_gates(
         )
     min_mc = config.MIN_MC_USD
     max_mc = config.MAX_MC_USD
+    # Fail closed on missing, non-finite, or malformed market data regardless of volume mode
+    if (
+        not math.isfinite(cand.market_cap_usd)
+        or cand.market_cap_usd <= 0
+        or not math.isfinite(cand.liquidity_usd)
+        or cand.liquidity_usd <= 0
+        or not math.isfinite(cand.volume_1h_usd)
+        or cand.volume_1h_usd < 0
+    ):
+        return False, "MISSING_OR_MALFORMED_MARKET_DATA"
+
     if cand.liquidity_usd < config.MIN_LIQUIDITY_USD:
         return False, f"LOW_LIQUIDITY (${cand.liquidity_usd:,.0f})"
-    if cand.volume_1h_usd < config.MIN_VOL_1H_USD:
-        return False, f"LOW_VOLUME_1H (${cand.volume_1h_usd:,.0f})"
     if not (min_mc <= cand.market_cap_usd <= max_mc):
         return False, f"MC_OUT_OF_RANGE (${cand.market_cap_usd:,.0f})"
+
+    vol_mode = config.ai_directed_volume_mode()
+    if cand.volume_1h_usd < config.MIN_VOL_1H_USD:
+        if vol_mode == "ENFORCED":
+            return False, f"LOW_VOLUME_1H (${cand.volume_1h_usd:,.0f})"
+        if vol_mode == "ADVISORY":
+            return True, f"APPROVED:AI_DIRECTED_ENTRY [LOW_VOLUME_1H_ADVISORY:${cand.volume_1h_usd:,.0f}]"
+
     return True, "APPROVED:AI_DIRECTED_ENTRY"
 
 
@@ -364,7 +382,8 @@ async def run_alpha_node(
                 approved = True
                 entry_eligible = True
                 chosen_strategy = "AI_DIRECTED_ENTRY"
-                entry_reason = "APPROVED:AI_DIRECTED_ENTRY"
+                entry_reason = ai_reason
+                dec.low_volume_advisory = "LOW_VOLUME_1H_ADVISORY" in ai_reason
             else:
                 entry_reason = ai_reason
 
@@ -544,6 +563,8 @@ async def run_alpha_node(
         entry_origin="AI",
         management_ownership="AI_MANAGED",
         entry_price_usd=winner_cand.price_usd if winner_cand.price_usd > 0 else None,
+        low_volume_advisory=winner_dec.low_volume_advisory,
+        volume_1h_at_entry_usd=winner_cand.volume_1h_usd,
         target_state=FocusState.IN_POSITION.value,
         entry_liquidity_usd=winner_cand.liquidity_usd,
         approved_at=now_dt.isoformat(),

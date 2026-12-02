@@ -203,3 +203,107 @@ async def test_cached_buy_triggers_fresh_recheck_before_entry() -> None:
     assert wl["latest_scores"]["approved"] is False
     assert wl["latest_scores"]["entry_reason"].startswith("FRESH_RECHECK:")
     db.close()
+
+
+def test_ai_directed_volume_modes_and_fail_closed_market_data() -> None:
+    # MOBY-style candidate: $1.03M MC, $231.4K liq, $4,303 1h volume, 76% BUY
+    moby = _cand().model_copy(
+        update={
+            "symbol": "MOBY",
+            "market_cap_usd": 1_030_000.0,
+            "liquidity_usd": 231_400.0,
+            "volume_1h_usd": 4_303.0,
+        }
+    )
+    dec = AlphaDecision(
+        mint=MINT,
+        symbol="MOBY",
+        narrative_strength=3.0,
+        momentum_quality=3.0,
+        is_copycat_vamp=0.20,
+        action="BUY",
+        action_confidence=0.76,
+    )
+
+    # 1. ADVISORY (paper): approves with LOW_VOLUME_1H_ADVISORY attribution
+    ok_adv, r_adv = evaluate_ai_directed_gates(
+        moby, dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg(AI_DIRECTED_VOLUME_MODE="ADVISORY")
+    )
+    assert ok_adv is True
+    assert "LOW_VOLUME_1H_ADVISORY" in r_adv
+
+    # 2. ENFORCED (paper): blocks LOW_VOLUME_1H
+    ok_enf, r_enf = evaluate_ai_directed_gates(
+        moby, dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg(AI_DIRECTED_VOLUME_MODE="ENFORCED")
+    )
+    assert ok_enf is False and r_enf.startswith("LOW_VOLUME_1H")
+
+    # 3. DISABLED (paper): approves cleanly without advisory tag
+    ok_dis, r_dis = evaluate_ai_directed_gates(
+        moby, dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg(AI_DIRECTED_VOLUME_MODE="DISABLED")
+    )
+    assert ok_dis is True and r_dis == "APPROVED:AI_DIRECTED_ENTRY"
+
+    # 4. Live execution always forces ENFORCED volume mode
+    assert _ai_cfg(EXECUTION_MODE="live", AI_DIRECTED_VOLUME_MODE="ADVISORY").ai_directed_volume_mode() == "ENFORCED"
+
+    # 5. Missing/malformed market data remains fail-closed even in ADVISORY or DISABLED
+    for mode in ("ADVISORY", "DISABLED", "ENFORCED"):
+        bad_vol = _cand().model_copy(update={"volume_1h_usd": -1.0})
+        ok_b1, r_b1 = evaluate_ai_directed_gates(
+            bad_vol, dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg(AI_DIRECTED_VOLUME_MODE=mode)
+        )
+        assert ok_b1 is False and r_b1 == "MISSING_OR_MALFORMED_MARKET_DATA"
+
+        bad_liq = _cand().model_copy(update={"liquidity_usd": 0.0, "volume_1h_usd": 5_000.0})
+        ok_b2, r_b2 = evaluate_ai_directed_gates(
+            bad_liq, dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg(AI_DIRECTED_VOLUME_MODE=mode)
+        )
+        assert ok_b2 is False and r_b2 == "MISSING_OR_MALFORMED_MARKET_DATA"
+
+
+@pytest.mark.asyncio
+async def test_low_volume_advisory_trade_attribution_recorded_in_lifecycle(tmp_path: Path) -> None:
+    cfg = _ai_cfg(AI_DIRECTED_VOLUME_MODE="ADVISORY", PAPER_TX_FEE_SOL=0.0005)
+    db = AgentDatabase(db_path=str(tmp_path / "vol_attr.duckdb"), starting_sol=0.7)
+    ledger = StateLedger(db)
+
+    class _StubJup(JupiterClient):
+        async def fetch_swap_order(self, client, *, input_mint, output_mint, amount_atomic, taker=None):
+            return {"outAmount": "10000000" if output_mint == MINT else "520000000", "priceImpactPct": "0.1"}
+
+    order = PendingOrder(
+        lane="chart_slot",
+        side="BUY",
+        mint=MINT,
+        symbol="MOBY",
+        pair_address=POOL,
+        amount_atomic=500_000_000,
+        strategy="AI_DIRECTED_ENTRY",
+        reason="AI_DIRECTED_ENTRY",
+        low_volume_advisory=True,
+        volume_1h_at_entry_usd=4303.0,
+    )
+    async with httpx.AsyncClient() as http:
+        res_buy = await execute_pending_order(order, config=cfg, db=db, ledger=ledger, http_client=http, jupiter=_StubJup(cfg))
+        assert res_buy["executed"] is True
+
+        st = db.get_state()
+        sell_order = PendingOrder(
+            lane="chart_slot",
+            side="SELL",
+            mint=MINT,
+            symbol="MOBY",
+            pair_address=POOL,
+            amount_atomic=int(st["chart_positions"][0]["token_amount"]),
+            strategy="AI_DIRECTED_ENTRY",
+            reason="AI_POSITION_EXIT",
+            opened_at=st["chart_positions"][0]["opened_at"],
+        )
+        res_sell = await execute_pending_order(sell_order, config=cfg, db=db, ledger=ledger, http_client=http, jupiter=_StubJup(cfg))
+        assert res_sell["executed"] is True
+
+    closed = db.get_recent_closed_trades(limit=5)
+    assert len(closed) == 1
+    assert closed[0]["low_volume_advisory"] is True
+    db.close()

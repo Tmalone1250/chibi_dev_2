@@ -101,6 +101,7 @@ class AlphaDecision(BaseModel):
     vamp_classification: Literal["DISABLED", "CLEAR", "UNVERIFIED_SUSPICION", "SUBSTANTIATED_VAMP"] = "CLEAR"
     vamp_evidence_status: Literal["DISABLED", "NO_COMPARATIVE_EVIDENCE", "SUBSTANTIATED"] = "NO_COMPARATIVE_EVIDENCE"
     vamp_comparison_tokens: list[dict[str, Any]] = Field(default_factory=list)
+    low_volume_advisory: bool = False
     setup_type: str = "NONE"
     leg2_score: float = 0.0
     breakout_telemetry: Optional[dict[str, Any]] = None
@@ -151,6 +152,8 @@ class PendingOrder(BaseModel):
     take_profit_price_usd: Optional[float] = None
     override_strategy_cooldown: bool = False
     cooldown_overridden_reason: Optional[str] = None
+    low_volume_advisory: bool = False
+    volume_1h_at_entry_usd: Optional[float] = None
     target_state: str = FocusState.IN_POSITION.value
     apply_cooldown: bool = False
     triggering_wallets: list[str] = Field(default_factory=list)

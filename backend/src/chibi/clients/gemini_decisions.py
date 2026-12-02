@@ -274,7 +274,10 @@ class GeminiDecisionClient:
         questions: dict[str, dict[str, Any]] = {}
         for idx, cand in enumerate(uncached):
             total_5m = cand.buys_5m + cand.sells_5m
+            total_1h = cand.buys_1h + cand.sells_1h
             buy_ratio = (cand.buys_5m / total_5m) if total_5m > 0 else 0.0
+            vol_accel = (cand.volume_5m_usd * 12.0) / max(cand.volume_1h_usd, 1.0)
+            vol_to_liq = cand.volume_1h_usd / max(cand.liquidity_usd, 1.0)
             tag = f"TOKEN_{idx} ({cand.symbol})"
             prefix = f"t{idx}"
             comp_tokens = list(comp_map.get(cand.mint) or [])
@@ -287,7 +290,8 @@ class GeminiDecisionClient:
                 f"[{tag}] name={cand.name} mint={cand.mint} | "
                 f"mc=${cand.market_cap_usd:,.0f} | liq=${cand.liquidity_usd:,.0f} | "
                 f"vol_1h=${cand.volume_1h_usd:,.0f} | vol_5m=${cand.volume_5m_usd:,.0f} | "
-                f"5m={cand.buys_5m}B/{cand.sells_5m}S (buy_ratio={buy_ratio:.2f}) | "
+                f"vol_accel={vol_accel:.2f}x | vol_to_liq={vol_to_liq:.2f} | "
+                f"5m={cand.buys_5m}B/{cand.sells_5m}S (buy_ratio={buy_ratio:.2f}) | txns_1h={total_1h} | "
                 f"d5m={cand.price_change_5m_pct:+.1f}% | d1h={cand.price_change_1h_pct:+.1f}% | "
                 f"breakout={bt_map.get(cand.mint, 0)}/100 | src={cand.discovery_source}{comp_note}"
             )

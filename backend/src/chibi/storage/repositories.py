@@ -377,6 +377,7 @@ class RepositoriesMixin:
                 mixed_management = any(p.get("exit_origin") != raw_exit_origin for p in partials)
                 buy_reason_str = str((buy_row or {}).get("reason") or "")
                 cooldown_overridden = "COOLDOWN_OVERRIDE:" in buy_reason_str
+                low_volume_advisory = "LOW_VOLUME_1H_ADVISORY" in buy_reason_str
                 cooldown_override_reason = None
                 if cooldown_overridden:
                     idx_co = buy_reason_str.find("COOLDOWN_OVERRIDE:")
@@ -401,6 +402,7 @@ class RepositoriesMixin:
                         "mixed_management": mixed_management,
                         "cooldown_overridden": cooldown_overridden,
                         "cooldown_override_reason": cooldown_override_reason,
+                        "low_volume_advisory": low_volume_advisory,
                         "partial_exit_legs": [
                             {
                                 "timestamp": p["timestamp"],

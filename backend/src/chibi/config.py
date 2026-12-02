@@ -139,6 +139,7 @@ class AgentConfig(BaseSettings):
     AI_DIRECTED_MIN_MOMENTUM_SCORE: float = 2.5
     AI_DIRECTED_MAX_VAMP_SCORE: float = 0.55
     AI_DIRECTED_MIN_SOAK_SECONDS: float = 30.0
+    AI_DIRECTED_VOLUME_MODE: Literal["ENFORCED", "ADVISORY", "DISABLED"] = "ADVISORY"
     AI_POSITION_MANAGER_ENABLED: bool = True
     AI_POSITION_POLL_SECONDS: float = 45.0
     AI_POSITION_MIN_REASSESS_SECONDS: float = 15.0
@@ -288,6 +289,13 @@ class AgentConfig(BaseSettings):
 
     def vampire_mode(self) -> str:
         raw = str(self.VAMPIRE_ASSESSMENT_MODE or "ADVISORY").strip().upper()
+        return raw if raw in ("DISABLED", "ADVISORY", "ENFORCED") else "ADVISORY"
+
+    def ai_directed_volume_mode(self) -> str:
+        """Live execution always enforces volume; paper AI_DIRECTED_ENTRY supports ENFORCED/ADVISORY/DISABLED."""
+        if self.EXECUTION_MODE != "paper":
+            return "ENFORCED"
+        raw = str(self.AI_DIRECTED_VOLUME_MODE or "ADVISORY").strip().upper()
         return raw if raw in ("DISABLED", "ADVISORY", "ENFORCED") else "ADVISORY"
 
     def has_e4a_thresholds(self) -> bool:
