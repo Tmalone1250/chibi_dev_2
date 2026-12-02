@@ -103,6 +103,12 @@ export interface WatchlistSlot {
     narrative_strength?: number;
     momentum_quality?: number;
     is_copycat_vamp?: number;
+    vamp_mode?: "DISABLED" | "ADVISORY" | "ENFORCED" | string;
+    vamp_classification?: "DISABLED" | "CLEAR" | "UNVERIFIED_SUSPICION" | "SUBSTANTIATED_VAMP" | string;
+    vamp_evidence_status?: "DISABLED" | "NO_COMPARATIVE_EVIDENCE" | "SUBSTANTIATED" | string;
+    from_narrative_cache?: boolean;
+    assessment_id?: string | null;
+    assessed_at?: string | null;
     action?: string;
     action_confidence?: number;
     approved?: boolean;
@@ -293,7 +299,8 @@ export interface CooldownDetail {
   reason: string;
   remaining_seconds?: number;
   override_eligible?: boolean;
-  category?: "STRATEGY" | "SAFETY_VETO" | string;
+  advisory_non_blocking?: boolean;
+  category?: "STRATEGY" | "SAFETY_VETO" | "ADVISORY_VAMP" | string;
 }
 
 export interface TerminalStatePayload {
@@ -385,6 +392,7 @@ export interface TelemetryPayload {
   operating_mode?: OperatingMode;
   execution_mode: "paper" | "live" | string;
   hunting_lane: string;
+  vampire_assessment_mode?: "DISABLED" | "ADVISORY" | "ENFORCED" | string;
   pending_orders_count?: number;
   pending_proposals_count?: number;
   enabled_chart_strategies?: string[];

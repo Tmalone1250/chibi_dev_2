@@ -62,6 +62,10 @@ export interface WorkstationCandidate {
   approved: boolean;
   rationale: string | null;
   vampStrikes: number;
+  vampScore: number | null;
+  vampClassification: string | null;
+  vampEvidenceStatus: string | null;
+  fromNarrativeCache: boolean;
   // Retained purely for optional expandable diagnostics
   legacySetupType: string;
   legacyLeg2Score: number | null;
@@ -293,6 +297,10 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
       approved: Boolean(w.scores?.approved),
       rationale: w.scores?.rationale ?? null,
       vampStrikes: isFiniteNum(w.vamp_strikes) ? w.vamp_strikes : 0,
+      vampScore: isFiniteNum(w.scores?.is_copycat_vamp) ? w.scores!.is_copycat_vamp! : null,
+      vampClassification: w.scores?.vamp_classification ?? null,
+      vampEvidenceStatus: w.scores?.vamp_evidence_status ?? null,
+      fromNarrativeCache: Boolean(w.scores?.from_narrative_cache),
       legacySetupType: w.setup_type || "NONE",
       legacyLeg2Score: isFiniteNum(w.leg2_score) ? w.leg2_score : null,
       legacyBreakoutScore: isFiniteNum(w.breakout_telemetry?.score)

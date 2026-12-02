@@ -147,6 +147,7 @@ class AgentConfig(BaseSettings):
     LOW_SCORE_COOLDOWN_MINUTES: float = 15.0
     STALE_WATCH_TIMEOUT_MINUTES: float = 15.0
     STALE_WATCH_COOLDOWN_MINUTES: float = 10.0
+    VAMPIRE_ASSESSMENT_MODE: Literal["DISABLED", "ADVISORY", "ENFORCED"] = "ADVISORY"
     VAMP_EVICT_THRESHOLD: float = 0.85
     VAMP_WARN_THRESHOLD: float = 0.75
 
@@ -273,6 +274,10 @@ class AgentConfig(BaseSettings):
 
     def x_list_ids_list(self) -> list[str]:
         return [x.strip() for x in self.X_LIST_IDS.split(",") if x.strip()]
+
+    def vampire_mode(self) -> str:
+        raw = str(self.VAMPIRE_ASSESSMENT_MODE or "ADVISORY").strip().upper()
+        return raw if raw in ("DISABLED", "ADVISORY", "ENFORCED") else "ADVISORY"
 
     def has_e4a_thresholds(self) -> bool:
         return any(

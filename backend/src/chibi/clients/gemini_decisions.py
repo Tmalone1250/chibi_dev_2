@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from chibi.config import AgentConfig
 from chibi.domain.models import AlphaDecision, CandidateToken, PositionAssessment, ReentryDecision
@@ -83,6 +84,30 @@ def normalize_decision_answers(result: Any) -> dict[str, dict[str, Any]]:
     return normalized
 
 
+def classify_vamp_evidence(
+    is_copycat_vamp: float,
+    *,
+    vamp_mode: str,
+    comparison_tokens: list[dict[str, Any]],
+    config: AgentConfig,
+) -> tuple[
+    Literal["DISABLED", "CLEAR", "UNVERIFIED_SUSPICION", "SUBSTANTIATED_VAMP"],
+    Literal["DISABLED", "NO_COMPARATIVE_EVIDENCE", "SUBSTANTIATED"],
+]:
+    """Distinguish substantiated comparative vampire evidence from unverified model suspicion."""
+    if vamp_mode == "DISABLED":
+        return "DISABLED", "DISABLED"
+    has_comp = len(comparison_tokens) > 0
+    threshold = min(config.VAMP_WARN_THRESHOLD, config.AI_DIRECTED_MAX_VAMP_SCORE)
+    if has_comp:
+        if is_copycat_vamp >= config.VAMP_WARN_THRESHOLD:
+            return "SUBSTANTIATED_VAMP", "SUBSTANTIATED"
+        return "CLEAR", "SUBSTANTIATED"
+    if is_copycat_vamp >= threshold:
+        return "UNVERIFIED_SUSPICION", "NO_COMPARATIVE_EVIDENCE"
+    return "CLEAR", "NO_COMPARATIVE_EVIDENCE"
+
+
 def compute_live_momentum_and_action(
     candidate: CandidateToken,
     *,
@@ -90,6 +115,7 @@ def compute_live_momentum_and_action(
     is_copycat_vamp: float,
     breakout_score: int = 0,
     config: AgentConfig,
+    vamp_evidence_status: str = "NO_COMPARATIVE_EVIDENCE",
 ) -> tuple[float, str, float]:
     """Deterministically recompute momentum_quality (0-5), action, and confidence on cache hit."""
     total_5m = candidate.buys_5m + candidate.sells_5m
@@ -104,12 +130,16 @@ def compute_live_momentum_and_action(
     if (total_5m >= 6 and buy_ratio < 0.35) or candidate.price_change_5m_pct <= -12.0:
         mom = min(mom, 1.40)
 
-    if is_copycat_vamp >= config.VAMP_EVICT_THRESHOLD or (narrative_strength < 2.0 and mom < 2.0):
+    enforce_vamp = config.vampire_mode() == "ENFORCED" and vamp_evidence_status == "SUBSTANTIATED"
+
+    if (enforce_vamp and is_copycat_vamp >= config.VAMP_EVICT_THRESHOLD) or (
+        narrative_strength < 2.0 and mom < 2.0
+    ):
         return mom, "REJECT", 0.75
     if (
         narrative_strength >= config.MIN_NARRATIVE_SCORE
         and mom >= config.MIN_MOMENTUM_SCORE
-        and is_copycat_vamp <= config.MAX_VAMP_ENTRY
+        and (not enforce_vamp or is_copycat_vamp <= config.MAX_VAMP_ENTRY)
     ):
         conf = round(min(0.95, 0.55 + (mom / 5.0) * 0.25 + (narrative_strength / 5.0) * 0.15), 2)
         return mom, "BUY", conf
@@ -151,23 +181,34 @@ class GeminiDecisionClient:
         *,
         config: AgentConfig,
         breakout_scores: Optional[dict[str, int]] = None,
+        comparison_tokens_by_mint: Optional[dict[str, list[dict[str, Any]]]] = None,
         force_refresh: bool = False,
     ) -> dict[str, AlphaDecision]:
         decisions: dict[str, AlphaDecision] = {}
         uncached: list[CandidateToken] = []
         bt_map = breakout_scores or {}
+        comp_map = comparison_tokens_by_mint or {}
+        vamp_mode = config.vampire_mode()
 
         for cand in candidates:
             cached = None if force_refresh else self.get_cached_narrative(cand.mint)
             if cached is not None:
                 narr = float(cached["narrative_strength"])
                 vamp = float(cached["is_copycat_vamp"])
+                comp_tokens = list(cached.get("vamp_comparison_tokens") or [])
+                vamp_cls, vamp_ev = classify_vamp_evidence(
+                    vamp,
+                    vamp_mode=vamp_mode,
+                    comparison_tokens=comp_tokens,
+                    config=config,
+                )
                 mom, action, conf = compute_live_momentum_and_action(
                     cand,
                     narrative_strength=narr,
                     is_copycat_vamp=vamp,
                     breakout_score=bt_map.get(cand.mint, 0),
                     config=config,
+                    vamp_evidence_status=vamp_ev,
                 )
                 decisions[cand.mint] = AlphaDecision(
                     mint=cand.mint,
@@ -177,8 +218,14 @@ class GeminiDecisionClient:
                     is_copycat_vamp=vamp,
                     action=action,  # type: ignore[arg-type]
                     action_confidence=conf,
-                    rationale=f"[Cache] narr={narr:.1f} vamp={vamp:.2f} live_mom={mom:.1f}",
+                    rationale=f"[Cache] narr={narr:.1f} vamp={vamp:.2f}({vamp_cls}) live_mom={mom:.1f}",
                     from_narrative_cache=True,
+                    assessment_id=cached.get("assessment_id"),
+                    assessed_at=cached.get("assessed_at"),
+                    vamp_mode=vamp_mode,  # type: ignore[arg-type]
+                    vamp_classification=vamp_cls,
+                    vamp_evidence_status=vamp_ev,
+                    vamp_comparison_tokens=comp_tokens,
                 )
             else:
                 uncached.append(cand)
@@ -187,23 +234,39 @@ class GeminiDecisionClient:
             return decisions
 
         if not self.api_key or self.api_key == "your_gemini_api_key_here":
+            now_iso = datetime.now(timezone.utc).isoformat()
             for cand in uncached:
+                comp_tokens = list(comp_map.get(cand.mint) or [])
+                vamp_val = 0.0 if vamp_mode == "DISABLED" else 0.2
+                vamp_cls, vamp_ev = classify_vamp_evidence(
+                    vamp_val,
+                    vamp_mode=vamp_mode,
+                    comparison_tokens=comp_tokens,
+                    config=config,
+                )
                 mom, action, conf = compute_live_momentum_and_action(
                     cand,
                     narrative_strength=3.0,
-                    is_copycat_vamp=0.2,
+                    is_copycat_vamp=vamp_val,
                     breakout_score=bt_map.get(cand.mint, 0),
                     config=config,
+                    vamp_evidence_status=vamp_ev,
                 )
                 decisions[cand.mint] = AlphaDecision(
                     mint=cand.mint,
                     symbol=cand.symbol,
                     narrative_strength=3.0,
                     momentum_quality=mom,
-                    is_copycat_vamp=0.2,
+                    is_copycat_vamp=vamp_val,
                     action=action,  # type: ignore[arg-type]
                     action_confidence=conf,
                     rationale="Deterministic fallback (GEMINI_API_KEY unset)",
+                    assessment_id=f"fb-{uuid.uuid4().hex[:10]}",
+                    assessed_at=now_iso,
+                    vamp_mode=vamp_mode,  # type: ignore[arg-type]
+                    vamp_classification=vamp_cls,
+                    vamp_evidence_status=vamp_ev,
+                    vamp_comparison_tokens=comp_tokens,
                 )
             return decisions
 
@@ -214,13 +277,19 @@ class GeminiDecisionClient:
             buy_ratio = (cand.buys_5m / total_5m) if total_5m > 0 else 0.0
             tag = f"TOKEN_{idx} ({cand.symbol})"
             prefix = f"t{idx}"
+            comp_tokens = list(comp_map.get(cand.mint) or [])
+            comp_note = (
+                f" | comparative_tokens={len(comp_tokens)} ({', '.join(str(ct.get('symbol') or ct.get('mint', '')[:6]) for ct in comp_tokens[:3])})"
+                if comp_tokens
+                else " | comparative_tokens=NONE"
+            )
             lines.append(
                 f"[{tag}] name={cand.name} mint={cand.mint} | "
                 f"mc=${cand.market_cap_usd:,.0f} | liq=${cand.liquidity_usd:,.0f} | "
                 f"vol_1h=${cand.volume_1h_usd:,.0f} | vol_5m=${cand.volume_5m_usd:,.0f} | "
                 f"5m={cand.buys_5m}B/{cand.sells_5m}S (buy_ratio={buy_ratio:.2f}) | "
                 f"d5m={cand.price_change_5m_pct:+.1f}% | d1h={cand.price_change_1h_pct:+.1f}% | "
-                f"breakout={bt_map.get(cand.mint, 0)}/100 | src={cand.discovery_source}"
+                f"breakout={bt_map.get(cand.mint, 0)}/100 | src={cand.discovery_source}{comp_note}"
             )
             questions[f"{prefix}_narrative_strength"] = {
                 "type": "score",
@@ -232,17 +301,25 @@ class GeminiDecisionClient:
                 "instructions": f"Rate the momentum quality of {tag} from 0 to 5.",
                 "criteria": MOMENTUM_RUBRIC,
             }
-            questions[f"{prefix}_is_copycat_vamp"] = {
-                "type": "noul",
-                "instructions": f"Is {tag} a low-effort copycat or vampire derivative trying to mimic a larger existing token?",
-            }
+            if vamp_mode != "DISABLED":
+                questions[f"{prefix}_is_copycat_vamp"] = {
+                    "type": "noul",
+                    "instructions": (
+                        f"Is {tag} a low-effort copycat or vampire derivative trying to mimic a larger existing token? "
+                        "If no comparative token evidence is provided, treat this strictly as an unverified advisory signal."
+                    ),
+                }
             questions[f"{prefix}_action"] = {
                 "type": "choice",
                 "instructions": f"Select the trading action for {tag}.",
                 "criteria": {
                     "BUY": "High-conviction momentum & narrative setup ready for immediate entry.",
                     "WATCH": "Interesting setup but needs stronger confirmation before entering.",
-                    "REJECT": "Unattractive, risky, or copycat token to skip.",
+                    "REJECT": (
+                        "Unattractive, risky, or substantiated copycat token to skip."
+                        if vamp_mode == "ENFORCED"
+                        else "Unattractive or weak momentum/narrative token to skip."
+                    ),
                 },
             }
 
@@ -260,11 +337,16 @@ class GeminiDecisionClient:
             )
             answers = normalize_decision_answers(resp)
             now_ts = time.time()
+            now_iso = datetime.now(timezone.utc).isoformat()
             for idx, cand in enumerate(uncached):
                 prefix = f"t{idx}"
                 narr = float((answers.get(f"{prefix}_narrative_strength") or {}).get("score", 0.0))
                 mom = float((answers.get(f"{prefix}_momentum_quality") or {}).get("score", 0.0))
-                vamp = float((answers.get(f"{prefix}_is_copycat_vamp") or {}).get("noul", 0.5))
+                vamp = (
+                    0.0
+                    if vamp_mode == "DISABLED"
+                    else float((answers.get(f"{prefix}_is_copycat_vamp") or {}).get("noul", 0.5))
+                )
                 act_entry = answers.get(f"{prefix}_action") or {}
                 act_raw = str(act_entry.get("choice", "WATCH")).upper()
                 action = act_raw if act_raw in ("BUY", "WATCH", "REJECT") else "WATCH"
@@ -272,10 +354,22 @@ class GeminiDecisionClient:
                 if conf <= 0.0 and isinstance(act_entry.get("probabilities"), dict):
                     conf = float(act_entry["probabilities"].get(action, 0.5))
 
+                comp_tokens = list(comp_map.get(cand.mint) or [])
+                vamp_cls, vamp_ev = classify_vamp_evidence(
+                    vamp,
+                    vamp_mode=vamp_mode,
+                    comparison_tokens=comp_tokens,
+                    config=config,
+                )
+                assess_id = f"dec-{uuid.uuid4().hex[:12]}"
+
                 self._narrative_cache[cand.mint] = {
                     "narrative_strength": narr,
                     "is_copycat_vamp": vamp,
                     "cached_at": now_ts,
+                    "assessment_id": assess_id,
+                    "assessed_at": now_iso,
+                    "vamp_comparison_tokens": comp_tokens,
                 }
                 decisions[cand.mint] = AlphaDecision(
                     mint=cand.mint,
@@ -285,7 +379,14 @@ class GeminiDecisionClient:
                     is_copycat_vamp=vamp,
                     action=action,  # type: ignore[arg-type]
                     action_confidence=conf,
-                    rationale=f"Decision-1: {action} ({conf:.0%}) N={narr:.1f} M={mom:.1f} V={vamp:.2f}",
+                    rationale=f"Decision-1: {action} ({conf:.0%}) N={narr:.1f} M={mom:.1f} V={vamp:.2f}({vamp_cls})",
+                    from_narrative_cache=False,
+                    assessment_id=assess_id,
+                    assessed_at=now_iso,
+                    vamp_mode=vamp_mode,  # type: ignore[arg-type]
+                    vamp_classification=vamp_cls,
+                    vamp_evidence_status=vamp_ev,
+                    vamp_comparison_tokens=comp_tokens,
                 )
         except Exception as exc:
             logger.warning("Gemini Decisions batch call failed: %s", exc)

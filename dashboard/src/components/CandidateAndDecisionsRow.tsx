@@ -97,12 +97,23 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
 
                     <td className="px-3 py-2.5 text-[11px]">
                       <div className={c.safetyPassed ? "text-emerald-400" : "text-amber-300"}>
-                        {c.safetyPassed ? "Safety OK" : "Unverified"}
+                        {c.safetyPassed ? "Safety OK" : "Safety Unverified"}
                       </div>
                       <div className="text-[10px] text-slate-400">
                         {formatHoldDuration(c.timeInSlotSeconds)}
                         {c.lastEvaluatedAt ? ` · ${formatShortTime(c.lastEvaluatedAt)}` : ""}
                       </div>
+                      {c.vampScore !== null && c.vampClassification && c.vampClassification !== "DISABLED" && c.vampClassification !== "CLEAR" && (
+                        <div
+                          className="mt-0.5 text-[10px] text-slate-500"
+                          title="Secondary advisory AI heuristic — does not indicate a mandatory token safety failure"
+                        >
+                          AI Vamp: {c.vampScore.toFixed(2)}{" "}
+                          <span className="text-slate-400">
+                            ({c.vampClassification === "UNVERIFIED_SUSPICION" ? "Unverified Advisory" : c.vampClassification})
+                          </span>
+                        </div>
+                      )}
                     </td>
 
                     <td className="px-3 py-2.5 text-[11px]">

@@ -95,6 +95,12 @@ class AlphaDecision(BaseModel):
     entry_eligible: bool = False
     entry_reason: str = ""
     from_narrative_cache: bool = False
+    assessment_id: Optional[str] = None
+    assessed_at: Optional[str] = None
+    vamp_mode: Literal["DISABLED", "ADVISORY", "ENFORCED"] = "ADVISORY"
+    vamp_classification: Literal["DISABLED", "CLEAR", "UNVERIFIED_SUSPICION", "SUBSTANTIATED_VAMP"] = "CLEAR"
+    vamp_evidence_status: Literal["DISABLED", "NO_COMPARATIVE_EVIDENCE", "SUBSTANTIATED"] = "NO_COMPARATIVE_EVIDENCE"
+    vamp_comparison_tokens: list[dict[str, Any]] = Field(default_factory=list)
     setup_type: str = "NONE"
     leg2_score: float = 0.0
     breakout_telemetry: Optional[dict[str, Any]] = None

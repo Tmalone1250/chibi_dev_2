@@ -67,7 +67,11 @@ def evaluate_ai_directed_gates(
             False,
             f"LOW_MOMENTUM ({dec.momentum_quality:.1f} < {config.AI_DIRECTED_MIN_MOMENTUM_SCORE:.1f})",
         )
-    if dec.is_copycat_vamp > config.AI_DIRECTED_MAX_VAMP_SCORE:
+    if (
+        config.vampire_mode() == "ENFORCED"
+        and dec.vamp_evidence_status == "SUBSTANTIATED"
+        and dec.is_copycat_vamp > config.AI_DIRECTED_MAX_VAMP_SCORE
+    ):
         return (
             False,
             f"HIGH_VAMP ({dec.is_copycat_vamp:.2f} > {config.AI_DIRECTED_MAX_VAMP_SCORE:.2f})",
@@ -192,29 +196,111 @@ async def run_alpha_node(
         leg2_score = float(entry.get("leg2_score") or 0.0)
         latest_rationale = f"${cand.symbol}: {dec.rationale}"
 
-        # Eviction rules: High Vamp or Low Score (never evict on transient API error)
+        # Eviction & strike rules:
+        # - Cached assessments NEVER increment vamp_strikes or trigger premature eviction.
+        # - New-mint candidates get at least min_obs_sec of observation before any eviction.
+        # - In ADVISORY or DISABLED mode, vampire scores NEVER trigger eviction/cooldown.
+        # - Every eviction logs to decisions_log & action_log BEFORE removing from watchlist.
+        vamp_mode = config.vampire_mode()
+        min_obs_sec = (
+            config.AI_DIRECTED_MIN_SOAK_SECONDS
+            if ai_directed_active
+            else config.MIN_WATCHLIST_SOAK_MINUTES * 60.0
+        )
         vamp_strikes = int(entry.get("vamp_strikes") or 0)
-        if dec.is_copycat_vamp >= config.VAMP_EVICT_THRESHOLD:
-            db.remove_from_watchlist(mint)
-            db.set_cooldown(mint, minutes=config.VAMP_DROP_COOLDOWN_MINUTES, reason="HIGH_VAMP", now=now_dt)
-            db.log_action(mode=config.EXECUTION_MODE, action="EVICT", symbol=cand.symbol, asset_id=mint, reason="HIGH_VAMP")
-            continue
-        if dec.is_copycat_vamp >= config.VAMP_WARN_THRESHOLD:
-            vamp_strikes += 1
-            if vamp_strikes >= 2:
-                db.remove_from_watchlist(mint)
-                db.set_cooldown(mint, minutes=config.VAMP_DROP_COOLDOWN_MINUTES, reason="VAMP_2_STRIKES", now=now_dt)
-                continue
-        else:
+        prev_scores = entry.get("latest_scores") or {}
+        last_strike_assess_id = prev_scores.get("last_vamp_strike_assessment_id")
+        evict_reason: str | None = None
+        evict_cd_min: float = 0.0
+
+        is_fresh_assessment = not dec.from_narrative_cache and not dec.rationale.startswith("Decision API error")
+        is_distinct_fresh = is_fresh_assessment and (
+            not dec.assessment_id or dec.assessment_id != last_strike_assess_id
+        )
+
+        if (
+            vamp_mode == "ENFORCED"
+            and is_distinct_fresh
+            and dec.vamp_evidence_status == "SUBSTANTIATED"
+            and soak_sec >= min_obs_sec
+        ):
+            if dec.is_copycat_vamp >= config.VAMP_EVICT_THRESHOLD:
+                evict_reason = "HIGH_VAMP"
+                evict_cd_min = config.VAMP_DROP_COOLDOWN_MINUTES
+            elif dec.is_copycat_vamp >= config.VAMP_WARN_THRESHOLD:
+                vamp_strikes += 1
+                last_strike_assess_id = dec.assessment_id
+                if vamp_strikes >= 2:
+                    evict_reason = "VAMP_2_STRIKES"
+                    evict_cd_min = config.VAMP_DROP_COOLDOWN_MINUTES
+            else:
+                vamp_strikes = 0
+        elif vamp_mode != "ENFORCED":
+            # In ADVISORY or DISABLED mode, do not accumulate or enforce vampire strikes
             vamp_strikes = 0
 
         if (
-            dec.narrative_strength < 2.0
+            evict_reason is None
+            and is_fresh_assessment
+            and soak_sec >= min_obs_sec
+            and dec.narrative_strength < 2.0
             and dec.momentum_quality < 2.0
-            and not dec.rationale.startswith("Decision API error")
         ):
+            evict_reason = "LOW_SCORE"
+            evict_cd_min = config.LOW_SCORE_COOLDOWN_MINUTES
+
+        if evict_reason is not None:
+            dec.approved = False
+            dec.entry_eligible = False
+            dec.entry_reason = f"EVICTED:{evict_reason}"
+            dec.setup_type = sig.setup_type
+            dec.leg2_score = leg2_score
+            dec.breakout_telemetry = sig.breakout_telemetry.model_dump() if sig.breakout_telemetry else None
+            evict_scores = {
+                **dec.model_dump(),
+                "last_vamp_strike_assessment_id": last_strike_assess_id,
+            }
+            db.log_decision(
+                mint=mint,
+                symbol=cand.symbol,
+                phase="ENTRY",
+                action=dec.action,
+                confidence=dec.action_confidence,
+                scores=evict_scores,
+                rationale=dec.rationale,
+                now=now_dt,
+            )
+            db.log_action(
+                mode=config.EXECUTION_MODE,
+                action="EVICT",
+                symbol=cand.symbol,
+                asset_id=mint,
+                mc_usd=cand.market_cap_usd,
+                liq_usd=cand.liquidity_usd,
+                soak_minutes=round(soak_sec / 60.0, 2),
+                rsi=sig.rsi_5m,
+                leg2_score=leg2_score,
+                narrative_score=dec.narrative_strength,
+                momentum_score=dec.momentum_quality,
+                vamp_score=dec.is_copycat_vamp,
+                buy_confidence=dec.action_confidence,
+                strategy="AI_DIRECTED_ENTRY" if ai_directed_active else sig.setup_type,
+                reason=evict_reason,
+                pair_address=cand.pair_address,
+                dex_id=cand.dex_id,
+            )
             db.remove_from_watchlist(mint)
-            db.set_cooldown(mint, minutes=config.LOW_SCORE_COOLDOWN_MINUTES, reason="LOW_SCORE", now=now_dt)
+            db.set_cooldown(mint, minutes=evict_cd_min, reason=evict_reason, now=now_dt)
+            logger.info(
+                "[Alpha] EVICT $%s | reason=%s | V=%.2f(%s) N=%.1f M=%.1f | fresh=%s",
+                cand.symbol,
+                evict_reason,
+                dec.is_copycat_vamp,
+                dec.vamp_classification,
+                dec.narrative_strength,
+                dec.momentum_quality,
+                is_fresh_assessment,
+            )
             continue
 
         # 3. Strategy Qualification
@@ -314,7 +400,10 @@ async def run_alpha_node(
         dec.leg2_score = leg2_score
         dec.breakout_telemetry = sig.breakout_telemetry.model_dump() if sig.breakout_telemetry else None
 
-        scores_payload = dec.model_dump()
+        scores_payload = {
+            **dec.model_dump(),
+            "last_vamp_strike_assessment_id": last_strike_assess_id,
+        }
         db.log_decision(
             mint=mint,
             symbol=cand.symbol,

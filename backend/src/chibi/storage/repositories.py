@@ -102,6 +102,12 @@ DECISION_LOG_COLUMNS: list[str] = [
     "narrative_strength",
     "momentum_quality",
     "is_copycat_vamp",
+    "vamp_mode",
+    "vamp_classification",
+    "vamp_evidence_status",
+    "from_narrative_cache",
+    "assessment_id",
+    "assessed_at",
     "approved",
     "setup_type",
     "leg2_score",
@@ -161,6 +167,12 @@ def render_decisions_csv(rows: list[dict[str, Any]]) -> str:
             "narrative_strength": scores.get("narrative_strength"),
             "momentum_quality": scores.get("momentum_quality"),
             "is_copycat_vamp": scores.get("is_copycat_vamp"),
+            "vamp_mode": scores.get("vamp_mode"),
+            "vamp_classification": scores.get("vamp_classification"),
+            "vamp_evidence_status": scores.get("vamp_evidence_status"),
+            "from_narrative_cache": scores.get("from_narrative_cache"),
+            "assessment_id": scores.get("assessment_id"),
+            "assessed_at": scores.get("assessed_at"),
             "approved": scores.get("approved"),
             "setup_type": scores.get("setup_type"),
             "leg2_score": scores.get("leg2_score"),
@@ -423,6 +435,12 @@ class RepositoriesMixin:
 
     # --- Cooldowns ---
     @staticmethod
+    def is_vampire_strategy_cooldown(reason: str) -> bool:
+        """Return True for discretionary vampire strategy cooldowns (VAMP_2_STRIKES, HIGH_VAMP)."""
+        up = str(reason or "").strip().upper()
+        return up in ("VAMP_2_STRIKES", "HIGH_VAMP") or up.startswith("VAMP_")
+
+    @staticmethod
     def is_strategy_cooldown_override_eligible(reason: str) -> bool:
         """Return True for discretionary strategy cooldowns; False for mandatory safety vetoes."""
         up = str(reason or "").strip().upper()
@@ -460,7 +478,13 @@ class RepositoriesMixin:
                 [mint, expires, reason, created],
             )
 
-    def get_cooldown_detail(self, mint: str, *, now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+    def get_cooldown_detail(
+        self,
+        mint: str,
+        *,
+        now: Optional[datetime] = None,
+        vampire_mode: str = "ENFORCED",
+    ) -> Optional[dict[str, Any]]:
         now_dt = _now_dt(now)
         now_iso = now_dt.isoformat()
         with self._lock:
@@ -481,6 +505,8 @@ class RepositoriesMixin:
         except Exception:
             rem_sec = 0.0
         eligible = self.is_strategy_cooldown_override_eligible(reason)
+        is_vamp_cd = self.is_vampire_strategy_cooldown(reason)
+        advisory_non_blocking = is_vamp_cd and str(vampire_mode or "ADVISORY").upper() != "ENFORCED"
         return {
             "mint": str(row[0]),
             "created_at": created_at,
@@ -488,19 +514,35 @@ class RepositoriesMixin:
             "reason": reason,
             "remaining_seconds": round(rem_sec, 1),
             "override_eligible": eligible,
-            "category": "STRATEGY" if eligible else "SAFETY_VETO",
+            "advisory_non_blocking": advisory_non_blocking,
+            "category": "ADVISORY_VAMP" if advisory_non_blocking else ("STRATEGY" if eligible else "SAFETY_VETO"),
         }
 
-    def is_on_cooldown(self, mint: str, *, now: Optional[datetime] = None) -> bool:
+    def is_on_cooldown(
+        self,
+        mint: str,
+        *,
+        now: Optional[datetime] = None,
+        ignore_vampire_cooldowns: bool = False,
+    ) -> bool:
         now_iso = _now_dt(now).isoformat()
         with self._lock:
             row = self._conn.execute(
-                "SELECT 1 FROM cooldowns WHERE mint = ? AND expires_at > ?",
+                "SELECT reason FROM cooldowns WHERE mint = ? AND expires_at > ?",
                 [mint, now_iso],
             ).fetchone()
-            return row is not None
+            if row is None:
+                return False
+            if ignore_vampire_cooldowns and self.is_vampire_strategy_cooldown(str(row[0] or "")):
+                return False
+            return True
 
-    def get_active_cooldowns(self, *, now: Optional[datetime] = None) -> list[dict[str, Any]]:
+    def get_active_cooldowns(
+        self,
+        *,
+        now: Optional[datetime] = None,
+        vampire_mode: str = "ENFORCED",
+    ) -> list[dict[str, Any]]:
         now_dt = _now_dt(now)
         now_iso = now_dt.isoformat()
         with self._lock:
@@ -509,6 +551,7 @@ class RepositoriesMixin:
                 [now_iso],
             ).fetchall()
         out: list[dict[str, Any]] = []
+        vmode = str(vampire_mode or "ADVISORY").upper()
         for r in rows:
             expires_at = str(r[1])
             reason = str(r[2] or "")
@@ -521,6 +564,8 @@ class RepositoriesMixin:
             except Exception:
                 rem_sec = 0.0
             eligible = self.is_strategy_cooldown_override_eligible(reason)
+            is_vamp_cd = self.is_vampire_strategy_cooldown(reason)
+            advisory_non_blocking = is_vamp_cd and vmode != "ENFORCED"
             out.append(
                 {
                     "mint": str(r[0]),
@@ -529,7 +574,8 @@ class RepositoriesMixin:
                     "reason": reason,
                     "remaining_seconds": round(rem_sec, 1),
                     "override_eligible": eligible,
-                    "category": "STRATEGY" if eligible else "SAFETY_VETO",
+                    "advisory_non_blocking": advisory_non_blocking,
+                    "category": "ADVISORY_VAMP" if advisory_non_blocking else ("STRATEGY" if eligible else "SAFETY_VETO"),
                 }
             )
         return out

@@ -164,6 +164,7 @@ class StateLedger:
         is_manual_entry: bool = False,
         override_strategy_cooldown: bool = False,
         execution_mode: str = "paper",
+        vampire_mode: str = "ADVISORY",
         live_wallet_sol: Optional[float] = None,
         live_min_sol_reserve: float = 0.05,
         live_fee_headroom_sol: float = 0.01,
@@ -176,10 +177,11 @@ class StateLedger:
             self._db.rollover_daily_if_needed_locked(now=check_now)
             self._prune_reservations_locked()
 
-            # 1. Cooldown check (paper-only explicit operator override for discretionary strategy cooldowns)
+            # 1. Cooldown check (paper-only explicit operator override for discretionary strategy cooldowns;
+            #    discretionary vampire cooldowns are advisory/non-blocking when vampire_mode != ENFORCED)
             if not is_reentry_same_mint:
-                cd = self._db.get_cooldown_detail(mint, now=check_now)
-                if cd is not None:
+                cd = self._db.get_cooldown_detail(mint, now=check_now, vampire_mode=vampire_mode)
+                if cd is not None and not cd.get("advisory_non_blocking", False):
                     if not cd["override_eligible"]:
                         return None, f"SAFETY_COOLDOWN_VETO:{cd['reason']}"
                     can_override = (

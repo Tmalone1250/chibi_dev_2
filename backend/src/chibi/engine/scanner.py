@@ -151,8 +151,9 @@ async def run_scanner_node(
     eligible: dict[str, CandidateToken] = {}
     now_ts = now_dt.timestamp()
 
+    ignore_vamp_cd = config.vampire_mode() != "ENFORCED"
     for mint, pair in best_pair_by_mint.items():
-        if mint in open_mints or db.is_on_cooldown(mint, now=now_dt):
+        if mint in open_mints or db.is_on_cooldown(mint, now=now_dt, ignore_vampire_cooldowns=ignore_vamp_cd):
             continue
         jmeta = jup_meta_by_mint.get(mint)
         if jmeta and jmeta.get("is_sus") is True:

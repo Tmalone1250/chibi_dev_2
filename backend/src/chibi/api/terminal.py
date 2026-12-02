@@ -173,7 +173,8 @@ def build_terminal_router(
             "capital": capital,
             "pending_orders": db.list_conditional_orders(active_only=False, limit=100),
             "assisted_proposals": db.list_assisted_proposals(status="PENDING", limit=25),
-            "active_cooldowns": db.get_active_cooldowns(),
+            "active_cooldowns": db.get_active_cooldowns(vampire_mode=cfg.vampire_mode()),
+            "vampire_assessment_mode": cfg.vampire_mode(),
             "audit_log": db.get_operator_audit_log(limit=50),
             "ai_only_summary": db.get_closed_trades_summary(ai_only=True),
             "combined_summary": db.get_closed_trades_summary(ai_only=False),
@@ -217,7 +218,7 @@ def build_terminal_router(
         dex_id = (best_pair or {}).get("dexId")
 
         safety_rep = await safety_gate.check_token_safety(http_client, mint)
-        cooldown_detail = db.get_cooldown_detail(mint, now=now_dt)
+        cooldown_detail = db.get_cooldown_detail(mint, now=now_dt, vampire_mode=cfg.vampire_mode())
 
         if req.side == "BUY":
             sol_amt = float(req.amount_sol or 0.0)
@@ -352,10 +353,10 @@ def build_terminal_router(
                 if sol_amt <= 0:
                     raise HTTPException(status_code=400, detail="amount_sol must be > 0")
 
-                cd = db.get_cooldown_detail(mint, now=now_dt)
+                cd = db.get_cooldown_detail(mint, now=now_dt, vampire_mode=cfg.vampire_mode())
                 used_cooldown_override = False
                 overridden_reason: Optional[str] = None
-                if cd is not None:
+                if cd is not None and not cd.get("advisory_non_blocking", False):
                     if not cd["override_eligible"]:
                         raise HTTPException(
                             status_code=400,
@@ -503,10 +504,10 @@ def build_terminal_router(
             if cap["available_sol"] + 1e-9 < (sol_amt + cfg.PAPER_TX_FEE_SOL):
                 raise HTTPException(status_code=400, detail="INSUFFICIENT_AVAILABLE_SOL")
 
-            cd_lim = db.get_cooldown_detail(mint, now=now_dt)
+            cd_lim = db.get_cooldown_detail(mint, now=now_dt, vampire_mode=cfg.vampire_mode())
             lim_override = False
             lim_override_reason: Optional[str] = None
-            if cd_lim is not None:
+            if cd_lim is not None and not cd_lim.get("advisory_non_blocking", False):
                 if not cd_lim["override_eligible"]:
                     raise HTTPException(
                         status_code=400,

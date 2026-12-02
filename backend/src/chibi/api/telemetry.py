@@ -266,6 +266,7 @@ def build_telemetry_router(
             "operating_mode": st.get("operating_mode", "AUTO"),
             "execution_mode": cfg.EXECUTION_MODE,
             "hunting_lane": cfg.HUNTING_LANE,
+            "vampire_assessment_mode": cfg.vampire_mode(),
             "pending_orders_count": pending_orders_count,
             "pending_proposals_count": pending_proposals_count,
             "enabled_chart_strategies": sorted(cfg.enabled_chart_strategies()),
@@ -308,7 +309,7 @@ def build_telemetry_router(
             "recent_trades": recent_trades,
             "closed_trades_summary": closed_summary,
             "ai_only_closed_trades_summary": ai_only_summary,
-            "active_cooldowns": db.get_active_cooldowns(now=now_dt),
+            "active_cooldowns": db.get_active_cooldowns(now=now_dt, vampire_mode=cfg.vampire_mode()),
             "updated_at": now_dt.isoformat(),
         }
 

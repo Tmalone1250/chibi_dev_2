@@ -150,6 +150,7 @@ async def _execute_buy(
         is_manual_entry=(order.entry_origin == "MANUAL"),
         override_strategy_cooldown=order.override_strategy_cooldown,
         execution_mode=mode,
+        vampire_mode=config.vampire_mode(),
         live_wallet_sol=live_wallet_sol,
         live_min_sol_reserve=config.LIVE_MIN_SOL_RESERVE,
         live_fee_headroom_sol=config.LIVE_FEE_RESERVATION_BUFFER_SOL,

@@ -403,7 +403,12 @@ async def test_conditional_limit_buy_and_stop_loss_awaiting_quote(tmp_path: Path
 
 def test_strategy_cooldown_override_safety_veto_and_manual_sell_unblocked(tmp_path: Path) -> None:
     db_path = str(tmp_path / "cooldown_override.duckdb")
-    cfg = AgentConfig(_env_file=None, EXECUTION_MODE="paper", OPERATOR_API_KEY="op-secret")
+    cfg = AgentConfig(
+        _env_file=None,
+        EXECUTION_MODE="paper",
+        OPERATOR_API_KEY="op-secret",
+        VAMPIRE_ASSESSMENT_MODE="ENFORCED",
+    )
     db = AgentDatabase(db_path=db_path, starting_sol=0.7)
     ledger = StateLedger(db)
     jup = _StubJupiter(cfg, quote_out=10_000_000, exit_quote_out=110_000_000)
@@ -453,6 +458,7 @@ def test_strategy_cooldown_override_safety_veto_and_manual_sell_unblocked(tmp_pa
         is_manual_entry=False,
         override_strategy_cooldown=True,
         execution_mode="paper",
+        vampire_mode="ENFORCED",
     )
     assert auto_err == "ON_COOLDOWN"
 
@@ -466,6 +472,7 @@ def test_strategy_cooldown_override_safety_veto_and_manual_sell_unblocked(tmp_pa
         is_manual_entry=True,
         override_strategy_cooldown=True,
         execution_mode="live",
+        vampire_mode="ENFORCED",
     )
     assert live_err == "ON_COOLDOWN"
 

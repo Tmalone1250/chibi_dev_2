@@ -80,8 +80,10 @@ export function ManualOrderPanel({
           : activeCooldowns.find((c) => c.mint === mint.trim()) ?? null)
       : null;
 
-  const isSafetyVetoCooldown = activeCooldown != null && activeCooldown.override_eligible === false;
-  const needsCooldownOverride = activeCooldown != null && activeCooldown.override_eligible !== false && !overrideCooldown;
+  const isAdvisoryNonBlocking = activeCooldown != null && activeCooldown.advisory_non_blocking === true;
+  const isSafetyVetoCooldown = activeCooldown != null && !isAdvisoryNonBlocking && activeCooldown.override_eligible === false;
+  const needsCooldownOverride =
+    activeCooldown != null && !isAdvisoryNonBlocking && activeCooldown.override_eligible !== false && !overrideCooldown;
 
   const handleSelectCandidate = (selectedMint: string) => {
     setMint(selectedMint);
@@ -518,14 +520,20 @@ export function ManualOrderPanel({
       {activeCooldown && side === "BUY" && (
         <div
           className={`mb-3 rounded-xl border p-2.5 text-xs space-y-2 ${
-            isSafetyVetoCooldown
-              ? "border-rose-500/50 bg-rose-950/30 text-rose-200"
-              : "border-amber-500/40 bg-amber-950/25 text-amber-200"
+            isAdvisoryNonBlocking
+              ? "border-slate-700 bg-slate-900/70 text-slate-300"
+              : isSafetyVetoCooldown
+                ? "border-rose-500/50 bg-rose-950/30 text-rose-200"
+                : "border-amber-500/40 bg-amber-950/25 text-amber-200"
           }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="font-bold uppercase tracking-wider text-[11px]">
-              {isSafetyVetoCooldown ? "Mandatory Safety Veto" : "Strategy Cooldown Active"}
+              {isAdvisoryNonBlocking
+                ? "Advisory Vampire Cooldown (Non-Blocking)"
+                : isSafetyVetoCooldown
+                  ? "Mandatory Safety Veto"
+                  : "Strategy Cooldown Active"}
             </span>
             <span className="font-mono text-[10px]">
               {formatRemaining(activeCooldown.remaining_seconds)} left
@@ -534,7 +542,12 @@ export function ManualOrderPanel({
           <div className="font-mono text-[11px] opacity-90">
             Reason: <span className="font-semibold">{activeCooldown.reason}</span>
           </div>
-          {isSafetyVetoCooldown ? (
+          {isAdvisoryNonBlocking ? (
+            <div className="text-[11px] text-slate-400">
+              Vampire assessment is in ADVISORY mode. Historical vampire cooldown is retained for auditability and does
+              not block entry (mandatory token safety checks still apply).
+            </div>
+          ) : isSafetyVetoCooldown ? (
             <div className="text-[11px] text-rose-300">
               This token is blocked by a mandatory safety veto and cannot be overridden.
             </div>
