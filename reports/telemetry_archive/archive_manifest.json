@@ -3,8 +3,8 @@
   "storage_format": "research_duckdb_plus_parquet_zstd",
   "research_db": "/mnt/toshiba/Dev/Web3_Dev/chibi_dev_2/backend/data/research/telemetry.duckdb",
   "experimental_baseline_commit": "b6da116",
-  "current_deployment_revision": "72fd70e",
-  "last_attempted_export_at": "2026-12-02T13:08:42.545253+00:00",
+  "current_deployment_revision": "a3a6260",
+  "last_attempted_export_at": "2026-12-02T16:14:23.362536+00:00",
   "archival_interval_seconds": 900,
   "active_configuration": {
     "execution_mode": "paper",
@@ -42,13 +42,13 @@
       "format": "parquet",
       "partition_dir": "parquet/discovery_telemetry",
       "partition_count": 1,
-      "total_bytes": 1265670,
+      "total_bytes": 1577360,
       "partitions": {
         "2026-12-02": {
-          "rows": 57138,
-          "bytes": 1265670,
+          "rows": 73437,
+          "bytes": 1577360,
           "earliest": "2026-12-02T02:10:13.940977+00:00",
-          "latest": "2026-12-02T13:08:38.507483+00:00",
+          "latest": "2026-12-02T16:14:22.281599+00:00",
           "columns": [
             "id",
             "timestamp_utc",
@@ -69,14 +69,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T13:08:42.545253+00:00",
-      "last_successful_at": "2026-12-02T13:08:42.545253+00:00",
-      "total_archived_records": 57138,
-      "last_run_added": 113,
+      "last_attempted_at": "2026-12-02T16:14:23.362536+00:00",
+      "last_successful_at": "2026-12-02T16:14:23.362536+00:00",
+      "total_archived_records": 73437,
+      "last_run_added": 1417,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 4887,
+      "last_run_duplicates_skipped": 3583,
       "earliest_timestamp": "2026-12-02T02:10:13.940977+00:00",
-      "latest_timestamp": "2026-12-02T13:08:38.507483+00:00",
+      "latest_timestamp": "2026-12-02T16:14:22.281599+00:00",
       "columns": [
         "id",
         "timestamp_utc",
@@ -102,13 +102,13 @@
       "format": "parquet",
       "partition_dir": "parquet/decisions",
       "partition_count": 1,
-      "total_bytes": 2808440,
+      "total_bytes": 3782494,
       "partitions": {
         "2026-12-02": {
-          "rows": 10665,
-          "bytes": 2808440,
+          "rows": 14203,
+          "bytes": 3782494,
           "earliest": "2026-12-02T01:32:38.467656+00:00",
-          "latest": "2026-12-02T13:08:29.951255+00:00",
+          "latest": "2026-12-02T16:14:13.382028+00:00",
           "columns": [
             "timestamp",
             "mint",
@@ -149,14 +149,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T13:08:42.545253+00:00",
-      "last_successful_at": "2026-12-02T13:08:42.545253+00:00",
-      "total_archived_records": 10665,
-      "last_run_added": 20,
+      "last_attempted_at": "2026-12-02T16:14:23.362536+00:00",
+      "last_successful_at": "2026-12-02T16:14:23.362536+00:00",
+      "total_archived_records": 14203,
+      "last_run_added": 300,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 1050,
+      "last_run_duplicates_skipped": 800,
       "earliest_timestamp": "2026-12-02T01:32:38.467656+00:00",
-      "latest_timestamp": "2026-12-02T13:08:29.951255+00:00",
+      "latest_timestamp": "2026-12-02T16:14:13.382028+00:00",
       "columns": [
         "timestamp",
         "mint",
@@ -202,7 +202,7 @@
       "format": "parquet",
       "partition_dir": "parquet/actions",
       "partition_count": 2,
-      "total_bytes": 623457,
+      "total_bytes": 778630,
       "partitions": {
         "2026-12-01": {
           "rows": 599,
@@ -260,10 +260,10 @@
           ]
         },
         "2026-12-02": {
-          "rows": 12734,
-          "bytes": 597354,
+          "rows": 16719,
+          "bytes": 752527,
           "earliest": "2026-12-02T00:00:11.192720+00:00",
-          "latest": "2026-12-02T13:08:38.872111+00:00",
+          "latest": "2026-12-02T16:14:22.664520+00:00",
           "columns": [
             "timestamp_utc",
             "bot",
@@ -315,14 +315,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T13:08:42.545253+00:00",
-      "last_successful_at": "2026-12-02T13:08:42.545253+00:00",
-      "total_archived_records": 13333,
-      "last_run_added": 21,
+      "last_attempted_at": "2026-12-02T16:14:23.362536+00:00",
+      "last_successful_at": "2026-12-02T16:14:23.362536+00:00",
+      "total_archived_records": 17318,
+      "last_run_added": 328,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 13312,
+      "last_run_duplicates_skipped": 16990,
       "earliest_timestamp": "2026-12-01T22:29:24.800085+00:00",
-      "latest_timestamp": "2026-12-02T13:08:38.872111+00:00",
+      "latest_timestamp": "2026-12-02T16:14:22.664520+00:00",
       "columns": [
         "timestamp_utc",
         "bot",
@@ -379,13 +379,13 @@
       "format": "parquet",
       "partition_dir": "parquet/closed_trades",
       "partition_count": 1,
-      "total_bytes": 9488,
+      "total_bytes": 10604,
       "partitions": {
         "2026-12-02": {
-          "rows": 14,
-          "bytes": 9488,
+          "rows": 22,
+          "bytes": 10604,
           "earliest": "2026-12-02T00:32:33.886992+00:00",
-          "latest": "2026-12-02T12:14:26.650894+00:00",
+          "latest": "2026-12-02T15:57:12.041765+00:00",
           "columns": [
             "id",
             "timestamp",
@@ -422,14 +422,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T13:08:42.545253+00:00",
-      "last_successful_at": "2026-12-02T13:08:42.545253+00:00",
-      "total_archived_records": 14,
+      "last_attempted_at": "2026-12-02T16:14:23.362536+00:00",
+      "last_successful_at": "2026-12-02T16:14:23.362536+00:00",
+      "total_archived_records": 22,
       "last_run_added": 0,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 14,
+      "last_run_duplicates_skipped": 22,
       "earliest_timestamp": "2026-12-02T00:32:33.886992+00:00",
-      "latest_timestamp": "2026-12-02T12:14:26.650894+00:00",
+      "latest_timestamp": "2026-12-02T15:57:12.041765+00:00",
       "columns": [
         "id",
         "timestamp",
