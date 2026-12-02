@@ -84,7 +84,7 @@ def test_advisory_and_disabled_modes_do_not_block_ai_directed_entry() -> None:
         cand, dec, soak_seconds=45.0, safety_passed=True, config=cfg_adv
     )
     assert ok is True
-    assert reason == "APPROVED:AI_DIRECTED_ENTRY"
+    assert reason.startswith("APPROVED:AI_DIRECTED_ENTRY")
 
     # Even in ENFORCED mode, unverified suspicion without comparative evidence must not block
     cfg_enf = AgentConfig(

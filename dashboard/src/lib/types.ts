@@ -73,6 +73,16 @@ export interface LiveJupiterPnl {
   last_liquidity_usd: number | null;
 }
 
+export interface EligibilityGateResult {
+  gate: string;
+  category: "MANDATORY" | "DISCRETIONARY" | string;
+  mode: "ENFORCED" | "ADVISORY" | "DISABLED" | string;
+  observed: unknown;
+  threshold: unknown;
+  status: "PASS" | "FAIL" | "ADVISORY" | "SKIPPED" | string;
+  detail: string;
+}
+
 export interface WatchlistSlot {
   mint: string;
   symbol: string;
@@ -107,6 +117,9 @@ export interface WatchlistSlot {
     vamp_classification?: "DISABLED" | "CLEAR" | "UNVERIFIED_SUSPICION" | "SUBSTANTIATED_VAMP" | string;
     vamp_evidence_status?: "DISABLED" | "NO_COMPARATIVE_EVIDENCE" | "SUBSTANTIATED" | string;
     from_narrative_cache?: boolean;
+    assessment_source?: "gemini_live" | "narrative_cache" | "deterministic_fallback" | "decision_api_error" | string;
+    model_id?: string | null;
+    cache_age_seconds?: number | null;
     assessment_id?: string | null;
     assessed_at?: string | null;
     action?: string;
@@ -115,6 +128,15 @@ export interface WatchlistSlot {
     entry_eligible?: boolean;
     entry_reason?: string;
     rationale?: string;
+    local_rationale_summary?: string;
+    submitted_questions?: Record<string, unknown> | null;
+    supplied_context?: Record<string, unknown> | null;
+    returned_scores?: Record<string, unknown> | null;
+    eligibility_gates?: EligibilityGateResult[];
+    blocking_reasons?: string[];
+    advisory_flags?: string[];
+    execution_attempted?: boolean;
+    execution_outcome?: string;
   } | null;
   breakout_telemetry: BreakoutTelemetry | null;
 }
@@ -422,7 +444,11 @@ export interface TelemetryPayload {
   enabled_chart_strategies?: string[];
   ai_directed_entry_enabled?: boolean;
   ai_directed_min_confidence?: number;
+  ai_directed_min_mc_usd?: number;
+  ai_directed_max_mc_usd?: number;
   ai_directed_volume_mode?: "ENFORCED" | "ADVISORY" | "DISABLED" | string;
+  ai_directed_narrative_mode?: "ENFORCED" | "ADVISORY" | "DISABLED" | string;
+  ai_directed_momentum_mode?: "ENFORCED" | "ADVISORY" | "DISABLED" | string;
   active_mint: string | null;
   active_symbol: string | null;
   chart_positions: LiveJupiterPnl[];

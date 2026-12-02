@@ -159,6 +159,18 @@ def build_agent_graph(
             jupiter=jupiter,
             safety_gate=safety_gate,
         )
+        if order.assessment_id:
+            outcome = (
+                "EXECUTED"
+                if res.get("executed")
+                else f"EXECUTION_FAILED:{res.get('reason') or 'UNKNOWN'}"
+            )
+            db.update_decision_execution_outcome(
+                order.assessment_id,
+                mint=order.mint,
+                execution_attempted=True,
+                execution_outcome=outcome,
+            )
         st = res.get("state") or db.get_state()
         return {
             "pending_order": None,

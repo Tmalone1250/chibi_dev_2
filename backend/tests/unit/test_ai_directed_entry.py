@@ -253,13 +253,13 @@ def test_ai_directed_volume_modes_and_fail_closed_market_data() -> None:
         ok_b1, r_b1 = evaluate_ai_directed_gates(
             bad_vol, dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg(AI_DIRECTED_VOLUME_MODE=mode)
         )
-        assert ok_b1 is False and r_b1 == "MISSING_OR_MALFORMED_MARKET_DATA"
+        assert ok_b1 is False and "MISSING_OR_MALFORMED_MARKET_DATA" in r_b1
 
         bad_liq = _cand().model_copy(update={"liquidity_usd": 0.0, "volume_1h_usd": 5_000.0})
         ok_b2, r_b2 = evaluate_ai_directed_gates(
             bad_liq, dec, soak_seconds=45.0, safety_passed=True, config=_ai_cfg(AI_DIRECTED_VOLUME_MODE=mode)
         )
-        assert ok_b2 is False and r_b2 == "MISSING_OR_MALFORMED_MARKET_DATA"
+        assert ok_b2 is False and "MISSING_OR_MALFORMED_MARKET_DATA" in r_b2
 
 
 @pytest.mark.asyncio
@@ -380,3 +380,116 @@ def test_confidence_threshold_065_and_confidence_bands(tmp_path: Path) -> None:
     assert closed[0]["entry_assessed_at"] == now_iso
     assert closed[0]["confidence_band"] == "65-69%"
     db.close()
+
+
+def test_chillguy_mc_bounds_narrative_momentum_modes_and_full_gate_telemetry(tmp_path) -> None:
+    from chibi.engine.alpha import evaluate_ai_directed_eligibility
+    from chibi.storage.archiver import archive_decisions_rows
+    from chibi.storage.repositories import render_decisions_csv
+
+    # CHILLGUY-style candidate: $7.39M MC, $936.4K liq, 87% BUY
+    chillguy = _cand().model_copy(
+        update={
+            "symbol": "CHILLGUY",
+            "market_cap_usd": 7_390_000.0,
+            "liquidity_usd": 936_400.0,
+            "volume_1h_usd": 250_000.0,
+        }
+    )
+    dec = AlphaDecision(
+        mint=MINT,
+        symbol="CHILLGUY",
+        narrative_strength=1.5,
+        momentum_quality=2.0,
+        is_copycat_vamp=0.10,
+        action="BUY",
+        action_confidence=0.87,
+        assessment_source="gemini_live",
+        model_id="gemini-decision-1",
+        assessment_id="dec-chillguy01",
+    )
+
+    # 1. Paper AI-directed bounds ($10K-$10M) + ADVISORY narrative/momentum approve CHILLGUY
+    cfg_adv = _ai_cfg(
+        AI_DIRECTED_MIN_CONFIDENCE=0.65,
+        AI_DIRECTED_MIN_MC_USD=10_000.0,
+        AI_DIRECTED_MAX_MC_USD=10_000_000.0,
+        AI_DIRECTED_NARRATIVE_MODE="ADVISORY",
+        AI_DIRECTED_MOMENTUM_MODE="ADVISORY",
+    )
+    ok, reason, gates, blocking, advisories = evaluate_ai_directed_eligibility(
+        chillguy, dec, soak_seconds=45.0, safety_passed=True, config=cfg_adv
+    )
+    assert ok is True
+    assert blocking == []
+    assert any("LOW_NARRATIVE_ADVISORY" in a for a in advisories)
+    assert any("LOW_MOMENTUM_ADVISORY" in a for a in advisories)
+    assert len(gates) == 15
+
+    # Legacy/live bounds remain untouched ($100K-$3M)
+    cfg_live = _ai_cfg(EXECUTION_MODE="live")
+    assert cfg_live.ai_directed_mc_bounds() == (cfg_live.MIN_MC_USD, cfg_live.MAX_MC_USD)
+    assert cfg_live.ai_directed_narrative_mode() == "ENFORCED"
+    assert cfg_live.ai_directed_momentum_mode() == "ENFORCED"
+
+    # 2. ENFORCED narrative & momentum block and return ALL failing gates (no short-circuit)
+    cfg_enf = _ai_cfg(
+        AI_DIRECTED_MIN_CONFIDENCE=0.65,
+        AI_DIRECTED_NARRATIVE_MODE="ENFORCED",
+        AI_DIRECTED_MOMENTUM_MODE="ENFORCED",
+    )
+    ok_e, reason_e, gates_e, blocking_e, _ = evaluate_ai_directed_eligibility(
+        chillguy, dec, soak_seconds=10.0, safety_passed=False, config=cfg_enf
+    )
+    assert ok_e is False
+    assert len(gates_e) == 15
+    assert any("SAFETY_UNVERIFIED" in b for b in blocking_e)
+    assert any("SOAKING" in b for b in blocking_e)
+    assert any("LOW_NARRATIVE" in b for b in blocking_e)
+    assert any("LOW_MOMENTUM" in b for b in blocking_e)
+    assert " | " in reason_e
+
+    # 3. Deterministic fallback & unrefreshed cache are NEVER authorized
+    fb_dec = dec.model_copy(
+        update={"assessment_source": "deterministic_fallback", "assessment_id": "fb-abc123"}
+    )
+    ok_fb, _, _, blocking_fb, _ = evaluate_ai_directed_eligibility(
+        chillguy, fb_dec, soak_seconds=45.0, safety_passed=True, config=cfg_adv
+    )
+    assert ok_fb is False
+    assert "FALLBACK_DECISION_NOT_AUTHORIZED" in blocking_fb
+
+    cache_dec = dec.model_copy(
+        update={"assessment_source": "narrative_cache", "from_narrative_cache": True, "cache_age_seconds": 120.0}
+    )
+    ok_ca, _, _, blocking_ca, _ = evaluate_ai_directed_eligibility(
+        chillguy, cache_dec, soak_seconds=45.0, safety_passed=True, config=cfg_adv, allow_cache_for_refresh=False
+    )
+    assert ok_ca is False
+    assert "STALE_CACHED_DECISION_NOT_AUTHORIZED" in blocking_ca
+
+    # 4. Archiver deduplicates by stable assessment_id and CSV export includes provenance columns
+    row = {
+        "id": 1,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "mint": MINT,
+        "symbol": "CHILLGUY",
+        "phase": "ENTRY",
+        "action": "BUY",
+        "confidence": 0.87,
+        "rationale": "Local summary",
+        "scores": {
+            **dec.model_dump(),
+            "eligibility_gates": [g.model_dump() for g in gates],
+            "blocking_reasons": [],
+            "advisory_flags": advisories,
+            "execution_attempted": True,
+            "execution_outcome": "EXECUTED",
+        },
+    }
+    written_1 = archive_decisions_rows([row], archive_dir=tmp_path / "archive")
+    written_2 = archive_decisions_rows([row], archive_dir=tmp_path / "archive")
+    assert written_1 == 1
+    assert written_2 == 0
+    csv_out = render_decisions_csv([row])
+    assert "model_id" in csv_out and "eligibility_gates_json" in csv_out and "EXECUTED" in csv_out

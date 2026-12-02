@@ -135,11 +135,16 @@ class AgentConfig(BaseSettings):
     # --- Paper-Only AI_DIRECTED_ENTRY & Autonomous Position Manager ---
     AI_DIRECTED_ENTRY_ENABLED: bool = False
     AI_DIRECTED_MIN_CONFIDENCE: float = 0.65
+    AI_DIRECTED_MIN_MC_USD: float = 10_000.0
+    AI_DIRECTED_MAX_MC_USD: float = 10_000_000.0
     AI_DIRECTED_MIN_NARRATIVE_SCORE: float = 2.0
     AI_DIRECTED_MIN_MOMENTUM_SCORE: float = 2.5
+    AI_DIRECTED_NARRATIVE_MODE: Literal["ENFORCED", "ADVISORY", "DISABLED"] = "ADVISORY"
+    AI_DIRECTED_MOMENTUM_MODE: Literal["ENFORCED", "ADVISORY", "DISABLED"] = "ADVISORY"
     AI_DIRECTED_MAX_VAMP_SCORE: float = 0.55
     AI_DIRECTED_MIN_SOAK_SECONDS: float = 30.0
     AI_DIRECTED_VOLUME_MODE: Literal["ENFORCED", "ADVISORY", "DISABLED"] = "ADVISORY"
+    TELEMETRY_ARCHIVE_DIR: str = "data/archive"
     AI_POSITION_MANAGER_ENABLED: bool = True
     AI_POSITION_POLL_SECONDS: float = 45.0
     AI_POSITION_MIN_REASSESS_SECONDS: float = 15.0
@@ -297,6 +302,26 @@ class AgentConfig(BaseSettings):
             return "ENFORCED"
         raw = str(self.AI_DIRECTED_VOLUME_MODE or "ADVISORY").strip().upper()
         return raw if raw in ("DISABLED", "ADVISORY", "ENFORCED") else "ADVISORY"
+
+    def ai_directed_narrative_mode(self) -> str:
+        """Live execution always enforces narrative threshold; paper AI_DIRECTED_ENTRY supports ENFORCED/ADVISORY/DISABLED."""
+        if self.EXECUTION_MODE != "paper":
+            return "ENFORCED"
+        raw = str(self.AI_DIRECTED_NARRATIVE_MODE or "ADVISORY").strip().upper()
+        return raw if raw in ("DISABLED", "ADVISORY", "ENFORCED") else "ADVISORY"
+
+    def ai_directed_momentum_mode(self) -> str:
+        """Live execution always enforces momentum threshold; paper AI_DIRECTED_ENTRY supports ENFORCED/ADVISORY/DISABLED."""
+        if self.EXECUTION_MODE != "paper":
+            return "ENFORCED"
+        raw = str(self.AI_DIRECTED_MOMENTUM_MODE or "ADVISORY").strip().upper()
+        return raw if raw in ("DISABLED", "ADVISORY", "ENFORCED") else "ADVISORY"
+
+    def ai_directed_mc_bounds(self) -> tuple[float, float]:
+        """Independent paper-only AI_DIRECTED_ENTRY MC bounds; live/legacy bounds remain unchanged."""
+        if self.EXECUTION_MODE != "paper":
+            return (self.MIN_MC_USD, self.MAX_MC_USD)
+        return (self.AI_DIRECTED_MIN_MC_USD, self.AI_DIRECTED_MAX_MC_USD)
 
     def has_e4a_thresholds(self) -> bool:
         return any(

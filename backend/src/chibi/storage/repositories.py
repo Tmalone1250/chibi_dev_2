@@ -108,10 +108,24 @@ DECISION_LOG_COLUMNS: list[str] = [
     "from_narrative_cache",
     "assessment_id",
     "assessed_at",
+    "model_id",
+    "assessment_source",
+    "cache_age_seconds",
     "approved",
+    "entry_eligible",
+    "entry_reason",
+    "blocking_reasons",
+    "advisory_flags",
+    "execution_attempted",
+    "execution_outcome",
     "setup_type",
     "leg2_score",
     "rationale",
+    "local_rationale_summary",
+    "returned_scores_json",
+    "eligibility_gates_json",
+    "submitted_questions_json",
+    "supplied_context_json",
 ]
 
 DISCOVERY_TELEMETRY_COLUMNS: list[str] = [
@@ -175,6 +189,8 @@ def render_decisions_csv(rows: list[dict[str, Any]]) -> str:
     writer.writerow(DECISION_LOG_COLUMNS)
     for row in rows:
         scores = row.get("scores") or {}
+        blocking = scores.get("blocking_reasons") or []
+        advisories = scores.get("advisory_flags") or []
         flat = {
             "timestamp": row.get("timestamp"),
             "mint": row.get("mint"),
@@ -191,10 +207,32 @@ def render_decisions_csv(rows: list[dict[str, Any]]) -> str:
             "from_narrative_cache": scores.get("from_narrative_cache"),
             "assessment_id": scores.get("assessment_id"),
             "assessed_at": scores.get("assessed_at"),
+            "model_id": scores.get("model_id"),
+            "assessment_source": scores.get("assessment_source"),
+            "cache_age_seconds": scores.get("cache_age_seconds"),
             "approved": scores.get("approved"),
+            "entry_eligible": scores.get("entry_eligible"),
+            "entry_reason": scores.get("entry_reason"),
+            "blocking_reasons": " | ".join(str(x) for x in blocking) if isinstance(blocking, list) else blocking,
+            "advisory_flags": " | ".join(str(x) for x in advisories) if isinstance(advisories, list) else advisories,
+            "execution_attempted": scores.get("execution_attempted"),
+            "execution_outcome": scores.get("execution_outcome"),
             "setup_type": scores.get("setup_type"),
             "leg2_score": scores.get("leg2_score"),
             "rationale": row.get("rationale"),
+            "local_rationale_summary": scores.get("local_rationale_summary"),
+            "returned_scores_json": json.dumps(scores.get("returned_scores"), separators=(",", ":"))
+            if scores.get("returned_scores") is not None
+            else "",
+            "eligibility_gates_json": json.dumps(scores.get("eligibility_gates"), separators=(",", ":"))
+            if scores.get("eligibility_gates") is not None
+            else "",
+            "submitted_questions_json": json.dumps(scores.get("submitted_questions"), separators=(",", ":"))
+            if scores.get("submitted_questions") is not None
+            else "",
+            "supplied_context_json": json.dumps(scores.get("supplied_context"), separators=(",", ":"))
+            if scores.get("supplied_context") is not None
+            else "",
         }
         writer.writerow(["" if flat.get(col) is None else flat.get(col) for col in DECISION_LOG_COLUMNS])
     return buf.getvalue()
@@ -672,6 +710,58 @@ class RepositoriesMixin:
                     rationale,
                 ],
             )
+
+    def update_decision_execution_outcome(
+        self,
+        assessment_id: str,
+        *,
+        mint: Optional[str] = None,
+        execution_attempted: bool,
+        execution_outcome: str,
+    ) -> None:
+        """Update execution_attempted and execution_outcome on the matching decisions_log & watchlist rows."""
+        if not assessment_id:
+            return
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, scores_json FROM decisions_log
+                WHERE scores_json LIKE ?
+                ORDER BY id DESC
+                LIMIT 5
+                """,
+                [f'%"assessment_id": "{assessment_id}"%'],
+            ).fetchall()
+            for row_id, scores_raw in rows:
+                try:
+                    sc = json.loads(scores_raw) if scores_raw else {}
+                except Exception:
+                    continue
+                if sc.get("assessment_id") != assessment_id:
+                    continue
+                sc["execution_attempted"] = bool(execution_attempted)
+                sc["execution_outcome"] = str(execution_outcome)
+                self._conn.execute(
+                    "UPDATE decisions_log SET scores_json = ? WHERE id = ?",
+                    [json.dumps(sc), row_id],
+                )
+            if mint:
+                wl_row = self._conn.execute(
+                    "SELECT latest_scores_json FROM active_watchlist WHERE mint = ?",
+                    [mint],
+                ).fetchone()
+                if wl_row and wl_row[0]:
+                    try:
+                        wsc = json.loads(wl_row[0])
+                        if isinstance(wsc, dict) and wsc.get("assessment_id") == assessment_id:
+                            wsc["execution_attempted"] = bool(execution_attempted)
+                            wsc["execution_outcome"] = str(execution_outcome)
+                            self._conn.execute(
+                                "UPDATE active_watchlist SET latest_scores_json = ? WHERE mint = ?",
+                                [json.dumps(wsc), mint],
+                            )
+                    except Exception:
+                        pass
 
     def get_recent_decisions(self, limit: int = 15) -> list[dict[str, Any]]:
         with self._lock:

@@ -6,11 +6,33 @@
 import type {
   ClosedTrade,
   DiscoveryFunnelStats,
+  EligibilityGateResult,
   LiveJupiterPnl,
   PositionAssessmentSnapshot,
   TelemetryPayload,
   WatchlistSlot,
 } from "./types";
+
+export interface DecisionInspectorData {
+  assessmentId: string | null;
+  assessedAt: string | null;
+  modelId: string | null;
+  assessmentSource: string | null;
+  cacheAgeSeconds: number | null;
+  narrativeStrength: number | null;
+  momentumQuality: number | null;
+  vampScore: number | null;
+  vampClassification: string | null;
+  returnedScores: Record<string, unknown> | null;
+  submittedQuestions: Record<string, unknown> | null;
+  suppliedContext: Record<string, unknown> | null;
+  localRationaleSummary: string | null;
+  eligibilityGates: EligibilityGateResult[];
+  blockingReasons: string[];
+  advisoryFlags: string[];
+  executionAttempted: boolean;
+  executionOutcome: string | null;
+}
 
 export interface WorkstationPosition {
   id: string;
@@ -67,6 +89,7 @@ export interface WorkstationCandidate {
   vampClassification: string | null;
   vampEvidenceStatus: string | null;
   fromNarrativeCache: boolean;
+  inspector: DecisionInspectorData | null;
   // Retained purely for optional expandable diagnostics
   legacySetupType: string;
   legacyLeg2Score: number | null;
@@ -86,6 +109,7 @@ export interface WorkstationDecisionItem {
   entryReason: string | null;
   rationale: string;
   kind: "ai_decision" | "gate_or_error";
+  inspector: DecisionInspectorData | null;
 }
 
 export interface WorkstationPerformanceSummary {
@@ -135,6 +159,65 @@ function isPositiveFinite(v: unknown): v is number {
 
 function isFiniteNum(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function extractInspector(sc: Record<string, unknown> | null | undefined): DecisionInspectorData | null {
+  if (!sc || Object.keys(sc).length === 0) return null;
+  const rawGates = Array.isArray(sc.eligibility_gates) ? sc.eligibility_gates : [];
+  const eligibilityGates: EligibilityGateResult[] = rawGates
+    .map((g) => asRecord(g))
+    .filter((g): g is Record<string, unknown> => g !== null)
+    .map((g) => ({
+      gate: String(g.gate ?? "unknown"),
+      category: String(g.category ?? "MANDATORY"),
+      mode: String(g.mode ?? "ENFORCED"),
+      observed: g.observed ?? null,
+      threshold: g.threshold ?? null,
+      status: String(g.status ?? "SKIPPED"),
+      detail: String(g.detail ?? ""),
+    }));
+  const blockingReasons = Array.isArray(sc.blocking_reasons)
+    ? sc.blocking_reasons.map((x) => String(x))
+    : [];
+  const advisoryFlags = Array.isArray(sc.advisory_flags)
+    ? sc.advisory_flags.map((x) => String(x))
+    : [];
+  const rawSource = typeof sc.assessment_source === "string" && sc.assessment_source
+    ? sc.assessment_source
+    : sc.from_narrative_cache
+      ? "narrative_cache"
+      : typeof sc.assessment_id === "string" && sc.assessment_id.startsWith("fb-")
+        ? "deterministic_fallback"
+        : null;
+  return {
+    assessmentId: typeof sc.assessment_id === "string" ? sc.assessment_id : null,
+    assessedAt: typeof sc.assessed_at === "string" ? sc.assessed_at : null,
+    modelId: typeof sc.model_id === "string" ? sc.model_id : null,
+    assessmentSource: rawSource,
+    cacheAgeSeconds: isFiniteNum(sc.cache_age_seconds) ? sc.cache_age_seconds : null,
+    narrativeStrength: isFiniteNum(sc.narrative_strength) ? sc.narrative_strength : null,
+    momentumQuality: isFiniteNum(sc.momentum_quality) ? sc.momentum_quality : null,
+    vampScore: isFiniteNum(sc.is_copycat_vamp) ? sc.is_copycat_vamp : null,
+    vampClassification: typeof sc.vamp_classification === "string" ? sc.vamp_classification : null,
+    returnedScores: asRecord(sc.returned_scores),
+    submittedQuestions: asRecord(sc.submitted_questions),
+    suppliedContext: asRecord(sc.supplied_context),
+    localRationaleSummary:
+      typeof sc.local_rationale_summary === "string" && sc.local_rationale_summary
+        ? sc.local_rationale_summary
+        : typeof sc.rationale === "string" && sc.rationale
+          ? sc.rationale
+          : null,
+    eligibilityGates,
+    blockingReasons,
+    advisoryFlags,
+    executionAttempted: Boolean(sc.execution_attempted),
+    executionOutcome: typeof sc.execution_outcome === "string" ? sc.execution_outcome : null,
+  };
 }
 
 function buildStablePositionId(raw: LiveJupiterPnl): string {
@@ -304,6 +387,7 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
       vampClassification: w.scores?.vamp_classification ?? null,
       vampEvidenceStatus: w.scores?.vamp_evidence_status ?? null,
       fromNarrativeCache: Boolean(w.scores?.from_narrative_cache),
+      inspector: extractInspector((w.scores ?? null) as Record<string, unknown> | null),
       legacySetupType: w.setup_type || "NONE",
       legacyLeg2Score: isFiniteNum(w.leg2_score) ? w.leg2_score : null,
       legacyBreakoutScore: isFiniteNum(w.breakout_telemetry?.score)
@@ -343,6 +427,7 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
       entryReason: typeof sc.entry_reason === "string" && sc.entry_reason ? sc.entry_reason : null,
       rationale: rat,
       kind: isGateOrErr ? "gate_or_error" : "ai_decision",
+      inspector: extractInspector(sc),
     });
   }
 

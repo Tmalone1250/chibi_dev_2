@@ -64,10 +64,10 @@ async def run_autonomous_loop(
         config.TELEMETRY_HOST,
         config.TELEMETRY_PORT,
     )
-    maybe_log_rss_memory(db=db, force=True)
+    maybe_log_rss_memory(db=db, force=True, archive_dir=config.TELEMETRY_ARCHIVE_DIR)
 
     while True:
-        maybe_log_rss_memory(db=db)
+        maybe_log_rss_memory(db=db, archive_dir=config.TELEMETRY_ARCHIVE_DIR)
         st = db.get_state()
         initial_state = {
             "focus_state": st["focus_state"],

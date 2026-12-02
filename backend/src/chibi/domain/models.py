@@ -82,6 +82,16 @@ class SafetyReport(BaseModel):
     lp_locked_pct: Optional[float] = None
 
 
+class EligibilityGateResult(BaseModel):
+    gate: str
+    category: Literal["MANDATORY", "DISCRETIONARY"]
+    mode: Literal["ENFORCED", "ADVISORY", "DISABLED"] = "ENFORCED"
+    observed: Any = None
+    threshold: Any = None
+    status: Literal["PASS", "FAIL", "ADVISORY", "SKIPPED"]
+    detail: str = ""
+
+
 class AlphaDecision(BaseModel):
     mint: str
     symbol: str
@@ -91,12 +101,27 @@ class AlphaDecision(BaseModel):
     action: Literal["BUY", "WATCH", "REJECT"] = "WATCH"
     action_confidence: float = 0.0
     rationale: str = ""
+    local_rationale_summary: str = ""
     approved: bool = False
     entry_eligible: bool = False
     entry_reason: str = ""
     from_narrative_cache: bool = False
+    assessment_source: Literal[
+        "gemini_live", "narrative_cache", "deterministic_fallback", "decision_api_error"
+    ] = "gemini_live"
+    model_id: Optional[str] = None
+    cache_age_seconds: Optional[float] = None
+    cache_origin_assessment_id: Optional[str] = None
     assessment_id: Optional[str] = None
     assessed_at: Optional[str] = None
+    submitted_questions: Optional[dict[str, Any]] = None
+    supplied_context: Optional[dict[str, Any]] = None
+    returned_scores: Optional[dict[str, Any]] = None
+    eligibility_gates: list[EligibilityGateResult] = Field(default_factory=list)
+    blocking_reasons: list[str] = Field(default_factory=list)
+    advisory_flags: list[str] = Field(default_factory=list)
+    execution_attempted: bool = False
+    execution_outcome: str = "NOT_ATTEMPTED"
     vamp_mode: Literal["DISABLED", "ADVISORY", "ENFORCED"] = "ADVISORY"
     vamp_classification: Literal["DISABLED", "CLEAR", "UNVERIFIED_SUSPICION", "SUBSTANTIATED_VAMP"] = "CLEAR"
     vamp_evidence_status: Literal["DISABLED", "NO_COMPARATIVE_EVIDENCE", "SUBSTANTIATED"] = "NO_COMPARATIVE_EVIDENCE"
@@ -143,6 +168,7 @@ class PendingOrder(BaseModel):
     entry_confidence: Optional[float] = None
     entry_assessment_source: Optional[str] = None
     entry_assessed_at: Optional[str] = None
+    assessment_id: Optional[str] = None
     entry_origin: Literal["AI", "MANUAL"] = "AI"
     exit_origin: Literal["AI", "MANUAL", "PROTECTIVE"] = "AI"
     management_ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"] = "AI_MANAGED"
@@ -211,6 +237,7 @@ class ActivePosition(BaseModel):
     entry_confidence: Optional[float] = None
     entry_assessment_source: Optional[str] = None
     entry_assessed_at: Optional[str] = None
+    assessment_id: Optional[str] = None
     confidence_band: Optional[str] = None
     pending_exit_reason: Optional[str] = None
     last_ai_assessment: Optional[dict[str, Any]] = None

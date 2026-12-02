@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import resource
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+
+from chibi.storage.archiver import archive_decisions_rows
 
 logger = logging.getLogger("chibi.memory_guard")
 
@@ -64,12 +67,18 @@ def prune_timestamped_cache(
     return removed
 
 
-def prune_duckdb_tables(db: Any, *, now: Optional[datetime] = None) -> dict[str, int]:
+def prune_duckdb_tables(
+    db: Any,
+    *,
+    now: Optional[datetime] = None,
+    archive_dir: Optional[str] = None,
+) -> dict[str, int]:
     """Prune bounded history tables under db._lock to keep DuckDB footprint small."""
     now_dt = now or datetime.now(timezone.utc)
     now_iso = now_dt.isoformat()
     cutoff_48h = (now_dt - timedelta(hours=48)).isoformat()
     stats: dict[str, int] = {}
+    to_archive_decisions: list[dict[str, Any]] = []
 
     with db._lock:
         conn = db._conn
@@ -98,6 +107,37 @@ def prune_duckdb_tables(db: Any, *, now: Optional[datetime] = None) -> dict[str,
             )
             """
         )
+        if archive_dir:
+            old_dec_rows = conn.execute(
+                """
+                SELECT id, timestamp, mint, symbol, phase, action, confidence, scores_json, rationale
+                FROM decisions_log
+                WHERE id NOT IN (
+                    SELECT id FROM decisions_log
+                    ORDER BY id DESC
+                    LIMIT 1000
+                )
+                ORDER BY id ASC
+                """
+            ).fetchall()
+            for r in old_dec_rows:
+                try:
+                    sc = json.loads(r[7]) if r[7] else {}
+                except Exception:
+                    sc = {}
+                to_archive_decisions.append(
+                    {
+                        "id": r[0],
+                        "timestamp": r[1],
+                        "mint": r[2],
+                        "symbol": r[3],
+                        "phase": r[4],
+                        "action": r[5],
+                        "confidence": r[6],
+                        "scores": sc,
+                        "rationale": r[8],
+                    }
+                )
         conn.execute(
             """
             DELETE FROM decisions_log
@@ -119,6 +159,13 @@ def prune_duckdb_tables(db: Any, *, now: Optional[datetime] = None) -> dict[str,
             """
         )
         stats["pruned"] = 1
+    if archive_dir and to_archive_decisions:
+        try:
+            stats["archived_decisions"] = archive_decisions_rows(
+                to_archive_decisions, archive_dir=archive_dir
+            )
+        except Exception as exc:
+            logger.warning("Failed archiving pruned decisions: %s", exc)
     return stats
 
 
@@ -138,7 +185,12 @@ def get_process_rss_mb() -> float:
     return round(usage / 1024.0, 2)
 
 
-def maybe_log_rss_memory(db: Optional[Any] = None, *, force: bool = False) -> Optional[float]:
+def maybe_log_rss_memory(
+    db: Optional[Any] = None,
+    *,
+    force: bool = False,
+    archive_dir: Optional[str] = None,
+) -> Optional[float]:
     """Every 10 minutes (or when forced), prune DuckDB tables and log RSS memory."""
     global _last_memory_log_ts
     now_ts = time.time()
@@ -147,7 +199,7 @@ def maybe_log_rss_memory(db: Optional[Any] = None, *, force: bool = False) -> Op
     _last_memory_log_ts = now_ts
     if db is not None:
         try:
-            prune_duckdb_tables(db)
+            prune_duckdb_tables(db, archive_dir=archive_dir)
         except Exception as exc:
             logger.warning("Failed pruning DuckDB tables: %s", exc)
     rss_mb = get_process_rss_mb()

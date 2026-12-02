@@ -22,12 +22,290 @@ from chibi.clients.geckoterminal import (
 from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig
-from chibi.domain.models import AlphaDecision, CandidateToken, FocusState, PendingOrder
+from chibi.domain.models import (
+    AlphaDecision,
+    CandidateToken,
+    EligibilityGateResult,
+    FocusState,
+    PendingOrder,
+)
 from chibi.domain.pool_identity import is_valid_pool_address
 from chibi.storage.database import AgentDatabase, utc_now
 from chibi.strategies.scalper_engine import evaluate_scalper_entry
 
 logger = logging.getLogger("chibi.engine.alpha")
+
+
+def evaluate_ai_directed_eligibility(
+    cand: CandidateToken,
+    dec: AlphaDecision,
+    *,
+    soak_seconds: float,
+    safety_passed: bool,
+    config: AgentConfig,
+    allow_cache_for_refresh: bool = False,
+) -> tuple[bool, str, list[EligibilityGateResult], list[str], list[str]]:
+    """Evaluate ALL paper-only AI_DIRECTED_ENTRY gates without short-circuiting.
+
+    Returns (eligible, summary_reason, gates, blocking_reasons, advisory_flags).
+    """
+    gates: list[EligibilityGateResult] = []
+
+    def _add(
+        gate: str,
+        category: str,
+        mode: str,
+        observed: Any,
+        threshold: Any,
+        status: str,
+        detail: str,
+    ) -> None:
+        gates.append(
+            EligibilityGateResult(
+                gate=gate,
+                category=category,  # type: ignore[arg-type]
+                mode=mode,  # type: ignore[arg-type]
+                observed=observed,
+                threshold=threshold,
+                status=status,  # type: ignore[arg-type]
+                detail=detail,
+            )
+        )
+
+    # 1. Paper-only execution mode (MANDATORY)
+    _add(
+        "paper_only_mode",
+        "MANDATORY",
+        "ENFORCED",
+        config.EXECUTION_MODE,
+        "paper",
+        "PASS" if config.EXECUTION_MODE == "paper" else "FAIL",
+        "PAPER_MODE_OK" if config.EXECUTION_MODE == "paper" else "PAPER_ONLY_LIVE_BLOCKED",
+    )
+
+    # 2. AI_DIRECTED_ENTRY enabled (MANDATORY)
+    _add(
+        "ai_directed_enabled",
+        "MANDATORY",
+        "ENFORCED",
+        bool(config.AI_DIRECTED_ENTRY_ENABLED),
+        True,
+        "PASS" if config.AI_DIRECTED_ENTRY_ENABLED else "FAIL",
+        "ENABLED" if config.AI_DIRECTED_ENTRY_ENABLED else "AI_DIRECTED_DISABLED",
+    )
+
+    # 3. Token safety (MANDATORY)
+    _add(
+        "token_safety",
+        "MANDATORY",
+        "ENFORCED",
+        bool(safety_passed),
+        True,
+        "PASS" if safety_passed else "FAIL",
+        "SAFETY_PASSED" if safety_passed else "SAFETY_UNVERIFIED",
+    )
+
+    # 4. Watchlist soak (MANDATORY)
+    soak_ok = soak_seconds >= config.AI_DIRECTED_MIN_SOAK_SECONDS
+    _add(
+        "watchlist_soak",
+        "MANDATORY",
+        "ENFORCED",
+        round(soak_seconds, 1),
+        config.AI_DIRECTED_MIN_SOAK_SECONDS,
+        "PASS" if soak_ok else "FAIL",
+        f"SOAKED ({int(soak_seconds)}s)"
+        if soak_ok
+        else f"SOAKING ({int(soak_seconds)}/{int(config.AI_DIRECTED_MIN_SOAK_SECONDS)}s)",
+    )
+
+    # 5. Valid pinned pool identity (MANDATORY)
+    pool_ok = is_valid_pool_address(cand.pair_address, cand.mint)
+    _add(
+        "pool_identity",
+        "MANDATORY",
+        "ENFORCED",
+        cand.pair_address or None,
+        "valid_solana_pool_address",
+        "PASS" if pool_ok else "FAIL",
+        "PINNED_POOL_VALID" if pool_ok else "INVALID_PINNED_POOL",
+    )
+
+    # 6. Decision provenance — never auto-authorize fallback, API error, or unrefreshed cache (MANDATORY)
+    is_api_error = dec.assessment_source == "decision_api_error" or dec.rationale.startswith("Decision API error")
+    is_fallback = dec.assessment_source == "deterministic_fallback" or str(dec.assessment_id or "").startswith("fb-")
+    is_cached = dec.from_narrative_cache or dec.assessment_source == "narrative_cache"
+    if is_api_error:
+        _add("decision_provenance", "MANDATORY", "ENFORCED", "decision_api_error", "gemini_live", "FAIL", "DECISION_API_ERROR")
+    elif is_fallback:
+        _add(
+            "decision_provenance",
+            "MANDATORY",
+            "ENFORCED",
+            "deterministic_fallback",
+            "gemini_live",
+            "FAIL",
+            "FALLBACK_DECISION_NOT_AUTHORIZED",
+        )
+    elif is_cached:
+        if allow_cache_for_refresh:
+            _add(
+                "decision_provenance",
+                "MANDATORY",
+                "ENFORCED",
+                f"narrative_cache ({dec.cache_age_seconds}s)" if dec.cache_age_seconds is not None else "narrative_cache",
+                "gemini_live",
+                "ADVISORY",
+                "CACHED_DECISION_REQUIRES_FRESH_GEMINI",
+            )
+        else:
+            _add(
+                "decision_provenance",
+                "MANDATORY",
+                "ENFORCED",
+                f"narrative_cache ({dec.cache_age_seconds}s)" if dec.cache_age_seconds is not None else "narrative_cache",
+                "gemini_live",
+                "FAIL",
+                "STALE_CACHED_DECISION_NOT_AUTHORIZED",
+            )
+    else:
+        _add("decision_provenance", "MANDATORY", "ENFORCED", "gemini_live", "gemini_live", "PASS", "FRESH_GEMINI_DECISION")
+
+    # 7. AI recommended action (MANDATORY)
+    action_ok = dec.action == "BUY"
+    _add(
+        "ai_action",
+        "MANDATORY",
+        "ENFORCED",
+        dec.action,
+        "BUY",
+        "PASS" if action_ok else "FAIL",
+        "AI_ACTION_BUY" if action_ok else f"AI_ACTION_{dec.action}",
+    )
+
+    # 8. Minimum BUY confidence (MANDATORY)
+    conf_ok = dec.action_confidence >= config.AI_DIRECTED_MIN_CONFIDENCE
+    _add(
+        "buy_confidence",
+        "MANDATORY",
+        "ENFORCED",
+        round(dec.action_confidence, 4),
+        config.AI_DIRECTED_MIN_CONFIDENCE,
+        "PASS" if conf_ok else "FAIL",
+        f"CONFIDENCE_OK ({int(dec.action_confidence * 100)}%)"
+        if conf_ok
+        else f"LOW_CONFIDENCE ({int(dec.action_confidence * 100)}% < {int(config.AI_DIRECTED_MIN_CONFIDENCE * 100)}%)",
+    )
+
+    # 9. Standalone narrative score (DISCRETIONARY: ENFORCED | ADVISORY | DISABLED)
+    narr_mode = config.ai_directed_narrative_mode()
+    if narr_mode == "DISABLED":
+        _add("narrative_score", "DISCRETIONARY", "DISABLED", round(dec.narrative_strength, 2), config.AI_DIRECTED_MIN_NARRATIVE_SCORE, "SKIPPED", "NARRATIVE_GATE_DISABLED")
+    elif dec.narrative_strength >= config.AI_DIRECTED_MIN_NARRATIVE_SCORE:
+        _add("narrative_score", "DISCRETIONARY", narr_mode, round(dec.narrative_strength, 2), config.AI_DIRECTED_MIN_NARRATIVE_SCORE, "PASS", f"NARRATIVE_OK ({dec.narrative_strength:.1f})")
+    elif narr_mode == "ENFORCED":
+        _add("narrative_score", "DISCRETIONARY", "ENFORCED", round(dec.narrative_strength, 2), config.AI_DIRECTED_MIN_NARRATIVE_SCORE, "FAIL", f"LOW_NARRATIVE ({dec.narrative_strength:.1f} < {config.AI_DIRECTED_MIN_NARRATIVE_SCORE:.1f})")
+    else:
+        _add("narrative_score", "DISCRETIONARY", "ADVISORY", round(dec.narrative_strength, 2), config.AI_DIRECTED_MIN_NARRATIVE_SCORE, "ADVISORY", f"LOW_NARRATIVE_ADVISORY:{dec.narrative_strength:.1f}<{config.AI_DIRECTED_MIN_NARRATIVE_SCORE:.1f}")
+
+    # 10. Standalone momentum score (DISCRETIONARY: ENFORCED | ADVISORY | DISABLED)
+    mom_mode = config.ai_directed_momentum_mode()
+    if mom_mode == "DISABLED":
+        _add("momentum_score", "DISCRETIONARY", "DISABLED", round(dec.momentum_quality, 2), config.AI_DIRECTED_MIN_MOMENTUM_SCORE, "SKIPPED", "MOMENTUM_GATE_DISABLED")
+    elif dec.momentum_quality >= config.AI_DIRECTED_MIN_MOMENTUM_SCORE:
+        _add("momentum_score", "DISCRETIONARY", mom_mode, round(dec.momentum_quality, 2), config.AI_DIRECTED_MIN_MOMENTUM_SCORE, "PASS", f"MOMENTUM_OK ({dec.momentum_quality:.1f})")
+    elif mom_mode == "ENFORCED":
+        _add("momentum_score", "DISCRETIONARY", "ENFORCED", round(dec.momentum_quality, 2), config.AI_DIRECTED_MIN_MOMENTUM_SCORE, "FAIL", f"LOW_MOMENTUM ({dec.momentum_quality:.1f} < {config.AI_DIRECTED_MIN_MOMENTUM_SCORE:.1f})")
+    else:
+        _add("momentum_score", "DISCRETIONARY", "ADVISORY", round(dec.momentum_quality, 2), config.AI_DIRECTED_MIN_MOMENTUM_SCORE, "ADVISORY", f"LOW_MOMENTUM_ADVISORY:{dec.momentum_quality:.1f}<{config.AI_DIRECTED_MIN_MOMENTUM_SCORE:.1f}")
+
+    # 11. Vampire suspicion (DISCRETIONARY: ENFORCED | ADVISORY | DISABLED)
+    vamp_mode = config.vampire_mode()
+    if vamp_mode == "DISABLED":
+        _add("vampire_suspicion", "DISCRETIONARY", "DISABLED", round(dec.is_copycat_vamp, 3), config.AI_DIRECTED_MAX_VAMP_SCORE, "SKIPPED", "VAMP_GATE_DISABLED")
+    elif (
+        vamp_mode == "ENFORCED"
+        and dec.vamp_evidence_status == "SUBSTANTIATED"
+        and dec.is_copycat_vamp > config.AI_DIRECTED_MAX_VAMP_SCORE
+    ):
+        _add("vampire_suspicion", "DISCRETIONARY", "ENFORCED", round(dec.is_copycat_vamp, 3), config.AI_DIRECTED_MAX_VAMP_SCORE, "FAIL", f"HIGH_VAMP ({dec.is_copycat_vamp:.2f} > {config.AI_DIRECTED_MAX_VAMP_SCORE:.2f})")
+    elif dec.is_copycat_vamp > config.AI_DIRECTED_MAX_VAMP_SCORE:
+        _add("vampire_suspicion", "DISCRETIONARY", vamp_mode, round(dec.is_copycat_vamp, 3), config.AI_DIRECTED_MAX_VAMP_SCORE, "ADVISORY", f"VAMP_ADVISORY:{dec.is_copycat_vamp:.2f}({dec.vamp_classification})")
+    else:
+        _add("vampire_suspicion", "DISCRETIONARY", vamp_mode, round(dec.is_copycat_vamp, 3), config.AI_DIRECTED_MAX_VAMP_SCORE, "PASS", f"VAMP_CLEAR ({dec.is_copycat_vamp:.2f})")
+
+    # 12. Market data integrity — fail-closed on missing, non-finite, or malformed data (MANDATORY)
+    market_data_valid = (
+        math.isfinite(cand.market_cap_usd)
+        and cand.market_cap_usd > 0
+        and math.isfinite(cand.liquidity_usd)
+        and cand.liquidity_usd > 0
+        and math.isfinite(cand.volume_1h_usd)
+        and cand.volume_1h_usd >= 0
+    )
+    _add(
+        "market_data_integrity",
+        "MANDATORY",
+        "ENFORCED",
+        {
+            "mc_usd": cand.market_cap_usd if math.isfinite(cand.market_cap_usd) else str(cand.market_cap_usd),
+            "liq_usd": cand.liquidity_usd if math.isfinite(cand.liquidity_usd) else str(cand.liquidity_usd),
+            "vol_1h_usd": cand.volume_1h_usd if math.isfinite(cand.volume_1h_usd) else str(cand.volume_1h_usd),
+        },
+        "finite_positive_mc_liq_nonneg_vol",
+        "PASS" if market_data_valid else "FAIL",
+        "MARKET_DATA_VALID" if market_data_valid else "MISSING_OR_MALFORMED_MARKET_DATA",
+    )
+
+    # 13. Minimum liquidity (MANDATORY)
+    liq_ok = math.isfinite(cand.liquidity_usd) and cand.liquidity_usd >= config.MIN_LIQUIDITY_USD
+    _add(
+        "minimum_liquidity",
+        "MANDATORY",
+        "ENFORCED",
+        round(cand.liquidity_usd, 2) if math.isfinite(cand.liquidity_usd) else None,
+        config.MIN_LIQUIDITY_USD,
+        "PASS" if liq_ok else "FAIL",
+        f"LIQUIDITY_OK (${cand.liquidity_usd:,.0f})"
+        if liq_ok
+        else (f"LOW_LIQUIDITY (${cand.liquidity_usd:,.0f})" if math.isfinite(cand.liquidity_usd) else "LOW_LIQUIDITY (invalid)"),
+    )
+
+    # 14. Market-cap bounds — independent paper-only AI-directed bounds (MANDATORY)
+    min_mc, max_mc = config.ai_directed_mc_bounds()
+    mc_ok = math.isfinite(cand.market_cap_usd) and (min_mc <= cand.market_cap_usd <= max_mc)
+    _add(
+        "market_cap_bounds",
+        "MANDATORY",
+        "ENFORCED",
+        round(cand.market_cap_usd, 2) if math.isfinite(cand.market_cap_usd) else None,
+        {"min_usd": min_mc, "max_usd": max_mc},
+        "PASS" if mc_ok else "FAIL",
+        f"MC_OK (${cand.market_cap_usd:,.0f})"
+        if mc_ok
+        else (f"MC_OUT_OF_RANGE (${cand.market_cap_usd:,.0f})" if math.isfinite(cand.market_cap_usd) else "MC_OUT_OF_RANGE (invalid)"),
+    )
+
+    # 15. 1h volume (DISCRETIONARY: ENFORCED | ADVISORY | DISABLED)
+    vol_mode = config.ai_directed_volume_mode()
+    if vol_mode == "DISABLED":
+        _add("volume_1h", "DISCRETIONARY", "DISABLED", round(cand.volume_1h_usd, 2) if math.isfinite(cand.volume_1h_usd) else None, config.MIN_VOL_1H_USD, "SKIPPED", "VOLUME_GATE_DISABLED")
+    elif math.isfinite(cand.volume_1h_usd) and cand.volume_1h_usd >= config.MIN_VOL_1H_USD:
+        _add("volume_1h", "DISCRETIONARY", vol_mode, round(cand.volume_1h_usd, 2), config.MIN_VOL_1H_USD, "PASS", f"VOLUME_1H_OK (${cand.volume_1h_usd:,.0f})")
+    elif vol_mode == "ENFORCED":
+        _add("volume_1h", "DISCRETIONARY", "ENFORCED", round(cand.volume_1h_usd, 2) if math.isfinite(cand.volume_1h_usd) else None, config.MIN_VOL_1H_USD, "FAIL", f"LOW_VOLUME_1H (${cand.volume_1h_usd:,.0f})" if math.isfinite(cand.volume_1h_usd) else "LOW_VOLUME_1H (invalid)")
+    else:
+        _add("volume_1h", "DISCRETIONARY", "ADVISORY", round(cand.volume_1h_usd, 2) if math.isfinite(cand.volume_1h_usd) else None, config.MIN_VOL_1H_USD, "ADVISORY", f"LOW_VOLUME_1H_ADVISORY:${cand.volume_1h_usd:,.0f}" if math.isfinite(cand.volume_1h_usd) else "LOW_VOLUME_1H_ADVISORY:invalid")
+
+    blocking_reasons = [g.detail for g in gates if g.status == "FAIL"]
+    advisory_flags = [g.detail for g in gates if g.status == "ADVISORY"]
+
+    if blocking_reasons:
+        return False, " | ".join(blocking_reasons), gates, blocking_reasons, advisory_flags
+
+    if advisory_flags:
+        return True, f"APPROVED:AI_DIRECTED_ENTRY [{', '.join(advisory_flags)}]", gates, [], advisory_flags
+    return True, "APPROVED:AI_DIRECTED_ENTRY", gates, [], []
 
 
 def evaluate_ai_directed_gates(
@@ -39,70 +317,14 @@ def evaluate_ai_directed_gates(
     config: AgentConfig,
 ) -> tuple[bool, str]:
     """Evaluate paper-only AI_DIRECTED_ENTRY gates. Returns (eligible, exact_reason)."""
-    if config.EXECUTION_MODE != "paper":
-        return False, "PAPER_ONLY_LIVE_BLOCKED"
-    if not config.AI_DIRECTED_ENTRY_ENABLED:
-        return False, "AI_DIRECTED_DISABLED"
-    if not safety_passed:
-        return False, "SAFETY_UNVERIFIED"
-    if soak_seconds < config.AI_DIRECTED_MIN_SOAK_SECONDS:
-        return False, f"SOAKING ({int(soak_seconds)}/{int(config.AI_DIRECTED_MIN_SOAK_SECONDS)}s)"
-    if not is_valid_pool_address(cand.pair_address, cand.mint):
-        return False, "INVALID_PINNED_POOL"
-    if dec.rationale.startswith("Decision API error"):
-        return False, "DECISION_API_ERROR"
-    if dec.action != "BUY":
-        return False, f"AI_ACTION_{dec.action}"
-    if dec.action_confidence < config.AI_DIRECTED_MIN_CONFIDENCE:
-        return (
-            False,
-            f"LOW_CONFIDENCE ({int(dec.action_confidence * 100)}% < {int(config.AI_DIRECTED_MIN_CONFIDENCE * 100)}%)",
-        )
-    if dec.narrative_strength < config.AI_DIRECTED_MIN_NARRATIVE_SCORE:
-        return (
-            False,
-            f"LOW_NARRATIVE ({dec.narrative_strength:.1f} < {config.AI_DIRECTED_MIN_NARRATIVE_SCORE:.1f})",
-        )
-    if dec.momentum_quality < config.AI_DIRECTED_MIN_MOMENTUM_SCORE:
-        return (
-            False,
-            f"LOW_MOMENTUM ({dec.momentum_quality:.1f} < {config.AI_DIRECTED_MIN_MOMENTUM_SCORE:.1f})",
-        )
-    if (
-        config.vampire_mode() == "ENFORCED"
-        and dec.vamp_evidence_status == "SUBSTANTIATED"
-        and dec.is_copycat_vamp > config.AI_DIRECTED_MAX_VAMP_SCORE
-    ):
-        return (
-            False,
-            f"HIGH_VAMP ({dec.is_copycat_vamp:.2f} > {config.AI_DIRECTED_MAX_VAMP_SCORE:.2f})",
-        )
-    min_mc = config.MIN_MC_USD
-    max_mc = config.MAX_MC_USD
-    # Fail closed on missing, non-finite, or malformed market data regardless of volume mode
-    if (
-        not math.isfinite(cand.market_cap_usd)
-        or cand.market_cap_usd <= 0
-        or not math.isfinite(cand.liquidity_usd)
-        or cand.liquidity_usd <= 0
-        or not math.isfinite(cand.volume_1h_usd)
-        or cand.volume_1h_usd < 0
-    ):
-        return False, "MISSING_OR_MALFORMED_MARKET_DATA"
-
-    if cand.liquidity_usd < config.MIN_LIQUIDITY_USD:
-        return False, f"LOW_LIQUIDITY (${cand.liquidity_usd:,.0f})"
-    if not (min_mc <= cand.market_cap_usd <= max_mc):
-        return False, f"MC_OUT_OF_RANGE (${cand.market_cap_usd:,.0f})"
-
-    vol_mode = config.ai_directed_volume_mode()
-    if cand.volume_1h_usd < config.MIN_VOL_1H_USD:
-        if vol_mode == "ENFORCED":
-            return False, f"LOW_VOLUME_1H (${cand.volume_1h_usd:,.0f})"
-        if vol_mode == "ADVISORY":
-            return True, f"APPROVED:AI_DIRECTED_ENTRY [LOW_VOLUME_1H_ADVISORY:${cand.volume_1h_usd:,.0f}]"
-
-    return True, "APPROVED:AI_DIRECTED_ENTRY"
+    ok, reason, _, _, _ = evaluate_ai_directed_eligibility(
+        cand,
+        dec,
+        soak_seconds=soak_seconds,
+        safety_passed=safety_passed,
+        config=config,
+    )
+    return ok, reason
 
 
 async def run_alpha_node(
@@ -334,18 +556,22 @@ async def run_alpha_node(
         approved = False
         entry_eligible = False
         entry_reason = ""
+        eval_gates: list[EligibilityGateResult] = []
+        blocking_reasons: list[str] = []
+        advisory_flags: list[str] = []
 
         if ai_directed_active:
-            ai_ok, ai_reason = evaluate_ai_directed_gates(
+            ai_ok, ai_reason, eval_gates, blocking_reasons, advisory_flags = evaluate_ai_directed_eligibility(
                 cand,
                 dec,
                 soak_seconds=soak_sec,
                 safety_passed=bool(entry.get("safety_passed", False)),
                 config=config,
+                allow_cache_for_refresh=True,
             )
             if ai_ok:
                 # Never allow a stale cached BUY to authorize execution — refresh live market + Gemini decision!
-                if dec.from_narrative_cache:
+                if dec.from_narrative_cache or dec.assessment_source == "narrative_cache":
                     live_pairs = await fetch_dexscreener_pairs_batched(http_client, config, [mint])
                     pinned, pin_status = select_pinned_dexscreener_pair(
                         live_pairs, mint=mint, pair_address=cand.pair_address
@@ -353,6 +579,7 @@ async def run_alpha_node(
                     if pinned is None or pin_status not in ("MATCHED", "INCOMPLETE_DATA"):
                         ai_ok = False
                         ai_reason = f"FRESH_MARKET_UNAVAILABLE ({pin_status})"
+                        blocking_reasons = [ai_reason]
                     else:
                         cand = pair_to_candidate(
                             pinned,
@@ -368,22 +595,33 @@ async def run_alpha_node(
                         )
                         dec = fresh_map[mint]
                         latest_rationale = f"${cand.symbol}: {dec.rationale}"
-                        ai_ok, ai_reason = evaluate_ai_directed_gates(
+                        ai_ok, ai_reason, eval_gates, blocking_reasons, advisory_flags = evaluate_ai_directed_eligibility(
                             cand,
                             dec,
                             soak_seconds=soak_sec,
                             safety_passed=bool(entry.get("safety_passed", False)),
                             config=config,
+                            allow_cache_for_refresh=False,
                         )
                         if not ai_ok:
                             ai_reason = f"FRESH_RECHECK:{ai_reason}"
+            elif dec.from_narrative_cache or dec.assessment_source == "narrative_cache":
+                # Re-evaluate strictly for recorded telemetry so cached BUY is never shown as authorized
+                _, ai_reason, eval_gates, blocking_reasons, advisory_flags = evaluate_ai_directed_eligibility(
+                    cand,
+                    dec,
+                    soak_seconds=soak_sec,
+                    safety_passed=bool(entry.get("safety_passed", False)),
+                    config=config,
+                    allow_cache_for_refresh=False,
+                )
 
             if ai_ok:
                 approved = True
                 entry_eligible = True
                 chosen_strategy = "AI_DIRECTED_ENTRY"
                 entry_reason = ai_reason
-                dec.low_volume_advisory = "LOW_VOLUME_1H_ADVISORY" in ai_reason
+                dec.low_volume_advisory = any("LOW_VOLUME_1H_ADVISORY" in f for f in advisory_flags)
             else:
                 entry_reason = ai_reason
 
@@ -423,6 +661,20 @@ async def run_alpha_node(
         dec.approved = approved
         dec.entry_eligible = entry_eligible
         dec.entry_reason = entry_reason
+        dec.eligibility_gates = eval_gates
+        dec.blocking_reasons = blocking_reasons
+        dec.advisory_flags = advisory_flags
+        dec.execution_attempted = False
+        if approved:
+            dec.execution_outcome = "APPROVED_PENDING_SELECTION"
+        elif dec.assessment_source in ("narrative_cache", "deterministic_fallback", "decision_api_error"):
+            dec.execution_outcome = (
+                "BLOCKED_CACHE_OR_FALLBACK"
+                if any("FALLBACK" in r or "CACHED" in r or "API_ERROR" in r for r in blocking_reasons)
+                else "BLOCKED_BY_GATES"
+            )
+        else:
+            dec.execution_outcome = "BLOCKED_BY_GATES"
         dec.setup_type = chosen_strategy if approved else sig.setup_type
         dec.leg2_score = leg2_score
         dec.breakout_telemetry = sig.breakout_telemetry.model_dump() if sig.breakout_telemetry else None
@@ -454,7 +706,7 @@ async def run_alpha_node(
                     "liq_usd": cand.liquidity_usd,
                     "vol_1h_usd": cand.volume_1h_usd,
                     "pool_age_seconds": cand.pair_age_seconds,
-                    "provenance": "cache" if dec.from_narrative_cache else "gemini_live",
+                    "provenance": dec.assessment_source,
                 }
             ],
             max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS,
@@ -525,6 +777,14 @@ async def run_alpha_node(
         reverse=True,
     )
     winner_cand, winner_strat, winner_dec, _ = approved_pool[0]
+    for loser_cand, _, loser_dec, _ in approved_pool[1:]:
+        if loser_dec.assessment_id:
+            db.update_decision_execution_outcome(
+                loser_dec.assessment_id,
+                mint=loser_cand.mint,
+                execution_attempted=False,
+                execution_outcome="DEFERRED_NOT_WINNER",
+            )
 
     # Phase E4A Provenance Capture
     approval_price_native = winner_cand.price_native
@@ -560,12 +820,9 @@ async def run_alpha_node(
         reason=winner_strat if winner_strat == "AI_DIRECTED_ENTRY" else f"ALPHA_{winner_strat}",
         rationale=winner_dec.rationale,
         entry_confidence=winner_dec.action_confidence,
-        entry_assessment_source=(
-            "narrative_cache"
-            if winner_dec.from_narrative_cache
-            else ("deterministic_fallback" if str(winner_dec.assessment_id or "").startswith("fb-") else "gemini_live")
-        ),
+        entry_assessment_source=winner_dec.assessment_source,
         entry_assessed_at=winner_dec.assessed_at or now_dt.isoformat(),
+        assessment_id=winner_dec.assessment_id,
         entry_origin="AI",
         management_ownership="AI_MANAGED",
         entry_price_usd=winner_cand.price_usd if winner_cand.price_usd > 0 else None,
@@ -582,6 +839,13 @@ async def run_alpha_node(
 
     operating_mode = str(db.get_state(now=now_dt).get("operating_mode") or "AUTO").upper()
     if operating_mode == "MANUAL":
+        if winner_dec.assessment_id:
+            db.update_decision_execution_outcome(
+                winner_dec.assessment_id,
+                mint=winner_cand.mint,
+                execution_attempted=False,
+                execution_outcome="SUPPRESSED_MANUAL_MODE",
+            )
         logger.info(
             "[Alpha] Operating mode MANUAL — suppressing autonomous BUY for $%s (%s)",
             winner_cand.symbol,
@@ -606,6 +870,13 @@ async def run_alpha_node(
                 "order": order.model_dump(),
             }
         )
+        if winner_dec.assessment_id:
+            db.update_decision_execution_outcome(
+                winner_dec.assessment_id,
+                mint=winner_cand.mint,
+                execution_attempted=False,
+                execution_outcome=f"PROPOSED_ASSISTED_MODE:{prop.get('proposal_id')}",
+            )
         logger.info(
             "[Alpha] Operating mode ASSISTED — queued proposal %s for $%s (%s)",
             prop.get("proposal_id"),
@@ -614,4 +885,11 @@ async def run_alpha_node(
         )
         return {"pending_order": None, "last_decision_rationale": latest_rationale}
 
+    if winner_dec.assessment_id:
+        db.update_decision_execution_outcome(
+            winner_dec.assessment_id,
+            mint=winner_cand.mint,
+            execution_attempted=True,
+            execution_outcome="QUEUED_FOR_EXECUTION",
+        )
     return {"pending_order": order.model_dump(), "last_decision_rationale": latest_rationale}

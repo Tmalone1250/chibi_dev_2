@@ -123,6 +123,7 @@ async def test_full_paper_trading_lifecycle_e2e() -> None:
         return httpx.Response(404, json={"detail": f"Unmocked URL: {url}"})
 
     cfg = AgentConfig(
+        _env_file=None,
         EXECUTION_MODE="paper",
         PAPER_STARTING_SOL=1.0,
         TRADE_SIZE_SOL=0.5,
