@@ -33,6 +33,8 @@ def _cfg(**overrides) -> AgentConfig:
         BIRDEYE_API_KEY="test_secret_birdeye_key_12345",
         BIRDEYE_MONTHLY_CU_BUDGET=100,
         BIRDEYE_CU_HARD_STOP_PCT=0.50,  # 50 CU ceiling
+        BIRDEYE_MAX_CU_PER_DAY=100,
+        BIRDEYE_MAX_CU_PER_MINUTE=100.0,
     )
     defaults.update(overrides)
     return AgentConfig(**defaults)

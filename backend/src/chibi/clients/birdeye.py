@@ -24,11 +24,12 @@ from chibi.config import AgentConfig
 logger = logging.getLogger("chibi.clients.birdeye")
 
 CU_COSTS: dict[str, int] = {
-    "new_listing": 30,
-    "ohlcv_v3": 20,
-    "txs_pair": 15,
+    "new_listing": 25,
+    "ohlcv_v3": 25,
+    "txs_pair": 10,
     "token_overview": 10,
     "token_holder": 30,
+    "credits": 1,
 }
 
 MAX_CACHE_ENTRIES = 300
@@ -200,9 +201,16 @@ class BirdeyeClient:
         self._cache_hits: int = 0
         self._dedup_hits: int = 0
         self._cu_month: str = _current_utc_month()
+        self._cu_day: str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self._cu_used_month: int = 0
+        self._cu_used_day: int = 0
+        self._cu_window_events: deque[tuple[float, int]] = deque()
         self._cu_by_endpoint: dict[str, int] = {}
         self._cu_hard_stopped: bool = False
+        self._account_usage_total: Optional[int] = None
+        self._account_remaining_total: Optional[int] = None
+        self._account_end_time: Optional[int] = None
+        self._last_credits_sync_at: float = 0.0
         self._last_ok_at: Optional[float] = None
         self._last_error: Optional[str] = None
 
@@ -243,17 +251,40 @@ class BirdeyeClient:
         return self._sem
 
     def _roll_month_if_needed(self) -> None:
-        cur = _current_utc_month()
+        now_dt = datetime.now(timezone.utc)
+        cur = now_dt.strftime("%Y-%m")
         if cur != self._cu_month:
             self._cu_month = cur
             self._cu_used_month = 0
             self._cu_by_endpoint.clear()
             self._cu_hard_stopped = False
+        cur_day = now_dt.strftime("%Y-%m-%d")
+        if cur_day != self._cu_day:
+            self._cu_day = cur_day
+            self._cu_used_day = 0
 
     def _cu_ceiling(self) -> int:
         budget = max(0, int(self._config.BIRDEYE_MONTHLY_CU_BUDGET))
         pct = max(0.1, min(1.0, float(self._config.BIRDEYE_CU_HARD_STOP_PCT)))
         return int(budget * pct)
+
+    def _daily_cu_cap(self) -> int:
+        if self._config.BIRDEYE_MAX_CU_PER_DAY is not None:
+            return max(0, int(self._config.BIRDEYE_MAX_CU_PER_DAY))
+        # Sustainable 30-day budget reserving 20% headroom (66,667 CU/day on 2.5M Lite)
+        return max(1, int((int(self._config.BIRDEYE_MONTHLY_CU_BUDGET) * 0.80) / 30.0))
+
+    def _minute_cu_cap(self) -> float:
+        if self._config.BIRDEYE_MAX_CU_PER_MINUTE is not None:
+            return max(1.0, float(self._config.BIRDEYE_MAX_CU_PER_MINUTE))
+        # 24h average pace for 80% of monthly budget (46.3 CU/min on 2.5M Lite)
+        return max(10.0, self._daily_cu_cap() / 1440.0)
+
+    def _prune_cu_window(self, now: float) -> int:
+        cutoff = now - 60.0
+        while self._cu_window_events and self._cu_window_events[0][0] <= cutoff:
+            self._cu_window_events.popleft()
+        return sum(c for _, c in self._cu_window_events)
 
     def _can_spend_cu(self, endpoint_key: str) -> bool:
         self._roll_month_if_needed()
@@ -262,12 +293,22 @@ class BirdeyeClient:
         if ceiling <= 0 or (self._cu_used_month + cost) > ceiling:
             self._cu_hard_stopped = True
             return False
+        if self._account_remaining_total is not None and self._account_remaining_total < cost:
+            self._cu_hard_stopped = True
+            return False
+        if endpoint_key != "credits":
+            if self._cu_used_day + cost > self._daily_cu_cap():
+                return False
+            if self._prune_cu_window(time.time()) + cost > self._minute_cu_cap():
+                return False
         return True
 
     def _record_cu(self, endpoint_key: str) -> None:
         self._roll_month_if_needed()
         cost = CU_COSTS.get(endpoint_key, 20)
         self._cu_used_month += cost
+        self._cu_used_day += cost
+        self._cu_window_events.append((time.time(), cost))
         self._cu_by_endpoint[endpoint_key] = self._cu_by_endpoint.get(endpoint_key, 0) + cost
         if self._cu_used_month >= self._cu_ceiling():
             self._cu_hard_stopped = True
@@ -570,7 +611,8 @@ class BirdeyeClient:
             )
             if status != 200 or not isinstance(data, dict):
                 return None
-            items = (data.get("data") or {}).get("items") or []
+            data_obj = data.get("data") or {}
+            items = data_obj.get("items") or []
             if not isinstance(items, list):
                 return None
             pcts = [
@@ -578,14 +620,15 @@ class BirdeyeClient:
                 for it in items[:10]
                 if isinstance(it, dict)
             ]
-            # Normalize if Birdeye returns 0..1 fractions vs 0..100
             if pcts and max(pcts) <= 1.0:
                 pcts = [p * 100.0 for p in pcts]
+            top10_direct = data_obj.get("top10_hold_percent")
+            top10_pct = round(_safe_float(top10_direct, 0.0), 2) if top10_direct is not None else (round(sum(pcts), 2) if pcts else None)
             summary = {
                 "source": "birdeye_token_holder",
-                "top10_holder_pct": round(sum(pcts), 2) if pcts else None,
+                "top10_holder_pct": top10_pct,
                 "top1_holder_pct": round(pcts[0], 2) if pcts else None,
-                "holder_sample_count": len(items),
+                "holder_sample_count": int(data_obj.get("holder") or len(items)),
                 "fetched_at": time.time(),
             }
             self._holder_cache[mint] = summary
@@ -684,7 +727,7 @@ class BirdeyeClient:
             pair = item["pair_address"]
             ohlcv_res = await self.fetch_ohlcv_v3(client, pair, is_pair=True, interval="1m", limit=60)
             trades = await self.fetch_pair_trades(client, pair, limit=50)
-            holders = await self.fetch_token_holders(client, mint, limit=10)
+            holders = await self.fetch_token_holders(client, mint, limit=10) if int(item.get("priority", 2)) <= 1 else None
             if snapshots is not None:
                 if ohlcv_res.candles:
                     snapshots.record_ohlcv_summary(mint, pair_address=pair, candles_1m=ohlcv_res.candles, now_ts=ohlcv_res.last_ok_at)
@@ -705,10 +748,33 @@ class BirdeyeClient:
             processed += 1
         return processed
 
+    async def reconcile_credits(self, client: httpx.AsyncClient, *, force: bool = False) -> None:
+        """Query /utils/v1/credits to reconcile actual account CU usage and remaining allowance."""
+        if not self.is_configured:
+            return
+        now = time.time()
+        if not force and (now - self._last_credits_sync_at) < 900.0:
+            return
+        self._last_credits_sync_at = now
+        status, data, _ = await self._get_json(
+            client, "/utils/v1/credits", endpoint_key="credits", label="credits", wait_for_budget=False
+        )
+        if status == 200 and isinstance(data, dict):
+            d = data.get("data") or {}
+            usage = d.get("usage") or {}
+            rem = d.get("remaining") or {}
+            if usage.get("total") is not None:
+                self._account_usage_total = int(usage["total"])
+            if rem.get("total") is not None:
+                self._account_remaining_total = int(rem["total"])
+            if d.get("end_time") is not None:
+                self._account_end_time = int(d["end_time"])
+
     def get_telemetry_snapshot(self, *, now_ts: Optional[float] = None) -> dict[str, Any]:
         now = time.time() if now_ts is None else now_ts
         self._roll_month_if_needed()
         budget = max(1, int(self._config.BIRDEYE_MONTHLY_CU_BUDGET))
+        used_eff = self._account_usage_total if self._account_usage_total is not None else self._cu_used_month
         rem = max(0.0, self._backoff_until - now)
         ws_status = self._ws_status if self._config.BIRDEYE_WS_ENABLED else "disabled_by_config"
         return {
@@ -722,9 +788,13 @@ class BirdeyeClient:
             "active_backoff": rem > 0.0,
             "backoff_remaining_seconds": round(rem, 1),
             "cu_month": self._cu_month,
-            "cu_used_month": self._cu_used_month,
+            "cu_used_month": used_eff,
+            "cu_used_day": self._cu_used_day,
+            "cu_daily_cap": self._daily_cu_cap(),
+            "cu_minute_cap": round(self._minute_cu_cap(), 1),
+            "cu_remaining_account": self._account_remaining_total,
             "cu_monthly_budget": int(self._config.BIRDEYE_MONTHLY_CU_BUDGET),
-            "cu_budget_pct": round((self._cu_used_month / budget) * 100.0, 3),
+            "cu_budget_pct": round((used_eff / budget) * 100.0, 3),
             "cu_hard_stopped": self._cu_hard_stopped,
             "cu_by_endpoint": dict(self._cu_by_endpoint),
             "enrichment_queue_depth": len(self._enrichment_queue),

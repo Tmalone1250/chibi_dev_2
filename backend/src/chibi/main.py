@@ -280,12 +280,13 @@ async def run_birdeye_enrichment_worker(
     birdeye: BirdeyeClient,
     http_client: httpx.AsyncClient,
     snapshots: MarketSnapshotStore,
-    poll_seconds: float = 2.0,
+    poll_seconds: float = 10.0,
 ) -> None:
     """Independent supervised async worker draining Birdeye 1m OHLCV, swap flow, and holder enrichment."""
     try:
         while True:
             try:
+                await birdeye.reconcile_credits(http_client)
                 await birdeye.process_enrichment_queue(
                     http_client,
                     snapshots=snapshots,
