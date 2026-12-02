@@ -1,0 +1,12 @@
+[Unit]
+Description=Run CHIBI Cumulative Telemetry Archive every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=30s
+Persistent=true
+Unit=chibi-telemetry-archive.service
+
+[Install]
+WantedBy=timers.target

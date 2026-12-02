@@ -32,3 +32,6 @@ dashboard/test-results/
 .DS_Store
 Thumbs.db
 *.log
+
+# Cumulative Telemetry Archives & Runtime Manifests
+reports/telemetry_archive/
