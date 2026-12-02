@@ -1,18 +1,46 @@
 {
-  "generated_at_utc": "2026-12-02T22:42:14.491963+00:00",
+  "generated_at_utc": "2026-12-02T23:43:56.276167+00:00",
   "table_counts": {
-    "ai_assessments": 9000,
-    "decision_events": 19628,
-    "discovery_events": 104700,
-    "agent_actions": 42413,
-    "closed_trades": 29,
-    "monitor_ticks": 130,
-    "archival_runs": 40,
+    "ai_assessments": 9455,
+    "decision_events": 20500,
+    "discovery_events": 110713,
+    "agent_actions": 43383,
+    "closed_trades": 31,
+    "monitor_ticks": 138,
+    "archival_runs": 44,
     "archival_failures": 1,
     "coverage_gaps": 0,
     "record_conflicts": 19610
   },
   "recent_runs": [
+    {
+      "run_id": "run:2026-12-02T23:43:17.836532+00:00:d97ef6f4",
+      "started_at": "2026-12-02T23:43:17.836532+00:00",
+      "finished_at": "2026-12-02T23:43:51.592237+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-02T23:27:53.510621+00:00:eb3db0e0",
+      "started_at": "2026-12-02T23:27:53.510621+00:00",
+      "finished_at": "2026-12-02T23:28:35.430501+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-02T23:12:18.749606+00:00:8c94d721",
+      "started_at": "2026-12-02T23:12:18.749606+00:00",
+      "finished_at": "2026-12-02T23:13:09.355047+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-02T22:56:48.008586+00:00:1e850ece",
+      "started_at": "2026-12-02T22:56:48.008586+00:00",
+      "finished_at": "2026-12-02T22:57:26.404292+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
     {
       "run_id": "run:2026-12-02T22:41:18.080512+00:00:2690f5d6",
       "started_at": "2026-12-02T22:41:18.080512+00:00",
@@ -52,34 +80,6 @@
       "run_id": "run:2026-12-02T21:23:58.469490+00:00:2b03dff6",
       "started_at": "2026-12-02T21:23:58.469490+00:00",
       "finished_at": "2026-12-02T21:24:38.086020+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-02T21:08:34.576339+00:00:9ad20dac",
-      "started_at": "2026-12-02T21:08:34.576339+00:00",
-      "finished_at": "2026-12-02T21:09:03.161985+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-02T20:53:17.838410+00:00:92916921",
-      "started_at": "2026-12-02T20:53:17.838410+00:00",
-      "finished_at": "2026-12-02T20:53:52.502217+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-02T20:37:47.762915+00:00:6259d8cd",
-      "started_at": "2026-12-02T20:37:47.762915+00:00",
-      "finished_at": "2026-12-02T20:38:12.954940+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-02T20:22:17.773112+00:00:480352bf",
-      "started_at": "2026-12-02T20:22:17.773112+00:00",
-      "finished_at": "2026-12-02T20:22:50.376783+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     }
