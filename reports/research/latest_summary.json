@@ -1,26 +1,26 @@
 {
-  "generated_at_utc": "2026-12-02T21:40:10.521601+00:00",
+  "generated_at_utc": "2026-12-02T22:42:14.491963+00:00",
   "reporting_window": {
     "decisions_earliest": "2026-12-02T01:32:38.467656+00:00",
-    "decisions_latest": "2026-12-02T21:38:52.887060+00:00",
+    "decisions_latest": "2026-12-02T22:41:09.719140+00:00",
     "trades_earliest": "2026-12-02T00:32:33.886992+00:00",
     "trades_latest": "2026-12-02T20:04:54.789920+00:00"
   },
   "decisions_and_assessments": {
-    "total_evaluation_events": 18545,
-    "unique_mints_evaluated": 784,
-    "unique_assessment_ids": 8230,
-    "total_assessment_versions": 8550,
-    "independent_fresh_assessments": 7929,
+    "total_evaluation_events": 19628,
+    "unique_mints_evaluated": 809,
+    "unique_assessment_ids": 8680,
+    "total_assessment_versions": 9000,
+    "independent_fresh_assessments": 8379,
     "conflicted_assessments": 461,
-    "buy_recommendations": 1029,
-    "buy_recommendation_rate": 0.0555,
-    "qualifying_buys": 21,
+    "buy_recommendations": 1077,
+    "buy_recommendation_rate": 0.0549,
+    "qualifying_buys": 22,
     "qualifying_buy_rate": 0.0011,
-    "execution_attempts": 21,
-    "executed_entries": 21,
+    "execution_attempts": 22,
+    "executed_entries": 22,
     "execution_conversion_from_qualifying": 1.0,
-    "blocked_entries": 17193
+    "blocked_entries": 18262
   },
   "closed_trade_performance": {
     "total_closed_trades": 29,
@@ -37,12 +37,12 @@
     "avg_hold_seconds": 285.9
   },
   "monitoring_health": {
-    "total_monitor_ticks": 72,
-    "total_position_evaluations": 72,
+    "total_monitor_ticks": 129,
+    "total_position_evaluations": 130,
     "observed_interval_p50_s": 5.001,
-    "observed_interval_p95_s": 13.706,
+    "observed_interval_p95_s": 12.933,
     "observed_interval_max_s": 21.883,
-    "missed_deadlines": 19,
+    "missed_deadlines": 31,
     "stale_valuations": 0,
     "threshold_overshoot_avg_pct": 2.58,
     "threshold_overshoot_max_pct": 6.52,
@@ -160,6 +160,18 @@
       "min_liquidity_usd": 10000.0,
       "first_seen_at": "2026-12-02T21:23:58.469490+00:00",
       "last_seen_at": "2026-12-02T21:39:20.595138+00:00"
+    },
+    {
+      "config_id": "4807c414c2778e3f",
+      "deployment_revision": "2d4df7a",
+      "execution_mode": "paper",
+      "entry_mode": "GEMINI_AUTONOMOUS_ENTRY",
+      "model_id": null,
+      "trade_size_sol": null,
+      "min_confidence": 0.65,
+      "min_liquidity_usd": 10000.0,
+      "first_seen_at": "2026-12-02T21:54:48.197347+00:00",
+      "last_seen_at": "2026-12-02T22:41:18.080512+00:00"
     }
   ]
 }

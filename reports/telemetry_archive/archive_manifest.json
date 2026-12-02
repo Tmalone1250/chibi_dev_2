@@ -3,8 +3,8 @@
   "storage_format": "research_duckdb_plus_parquet_zstd",
   "research_db": "/mnt/toshiba/Dev/Web3_Dev/chibi_dev_2/backend/data/research/telemetry.duckdb",
   "experimental_baseline_commit": "b6da116",
-  "current_deployment_revision": "c8df8b7",
-  "last_attempted_export_at": "2026-12-02T21:39:20.595138+00:00",
+  "current_deployment_revision": "2d4df7a",
+  "last_attempted_export_at": "2026-12-02T22:41:18.080512+00:00",
   "archival_interval_seconds": 900,
   "active_configuration": {
     "execution_mode": "paper",
@@ -42,13 +42,13 @@
       "format": "parquet",
       "partition_dir": "parquet/discovery_telemetry",
       "partition_count": 1,
-      "total_bytes": 2147633,
+      "total_bytes": 2271255,
       "partitions": {
         "2026-12-02": {
-          "rows": 99716,
-          "bytes": 2147633,
+          "rows": 104700,
+          "bytes": 2271255,
           "earliest": "2026-12-02T02:10:13.940977+00:00",
-          "latest": "2026-12-02T21:39:02.206453+00:00",
+          "latest": "2026-12-02T22:41:07.365975+00:00",
           "columns": [
             "id",
             "timestamp_utc",
@@ -69,14 +69,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T21:39:20.595138+00:00",
-      "last_successful_at": "2026-12-02T21:39:20.595138+00:00",
-      "total_archived_records": 99716,
-      "last_run_added": 1570,
+      "last_attempted_at": "2026-12-02T22:41:18.080512+00:00",
+      "last_successful_at": "2026-12-02T22:41:18.080512+00:00",
+      "total_archived_records": 104700,
+      "last_run_added": 1299,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 4954,
+      "last_run_duplicates_skipped": 4998,
       "earliest_timestamp": "2026-12-02T02:10:13.940977+00:00",
-      "latest_timestamp": "2026-12-02T21:39:02.206453+00:00",
+      "latest_timestamp": "2026-12-02T22:41:07.365975+00:00",
       "columns": [
         "id",
         "timestamp_utc",
@@ -102,13 +102,13 @@
       "format": "parquet",
       "partition_dir": "parquet/decisions",
       "partition_count": 1,
-      "total_bytes": 5152591,
+      "total_bytes": 5457512,
       "partitions": {
         "2026-12-02": {
-          "rows": 18545,
-          "bytes": 5152591,
+          "rows": 19628,
+          "bytes": 5457512,
           "earliest": "2026-12-02T01:32:38.467656+00:00",
-          "latest": "2026-12-02T21:38:52.887060+00:00",
+          "latest": "2026-12-02T22:41:09.719140+00:00",
           "columns": [
             "timestamp",
             "mint",
@@ -149,14 +149,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T21:39:20.595138+00:00",
-      "last_successful_at": "2026-12-02T21:39:20.595138+00:00",
-      "total_archived_records": 18545,
-      "last_run_added": 240,
+      "last_attempted_at": "2026-12-02T22:41:18.080512+00:00",
+      "last_successful_at": "2026-12-02T22:41:18.080512+00:00",
+      "total_archived_records": 19628,
+      "last_run_added": 253,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 890,
+      "last_run_duplicates_skipped": 1085,
       "earliest_timestamp": "2026-12-02T01:32:38.467656+00:00",
-      "latest_timestamp": "2026-12-02T21:38:52.887060+00:00",
+      "latest_timestamp": "2026-12-02T22:41:09.719140+00:00",
       "columns": [
         "timestamp",
         "mint",
@@ -202,7 +202,7 @@
       "format": "parquet",
       "partition_dir": "parquet/actions",
       "partition_count": 2,
-      "total_bytes": 1022012,
+      "total_bytes": 1085822,
       "partitions": {
         "2026-12-01": {
           "rows": 599,
@@ -271,10 +271,10 @@
           ]
         },
         "2026-12-02": {
-          "rows": 21752,
-          "bytes": 994599,
+          "rows": 22986,
+          "bytes": 1058409,
           "earliest": "2026-12-02T00:00:11.192720+00:00",
-          "latest": "2026-12-02T21:39:54.898989+00:00",
+          "latest": "2026-12-02T22:42:04.508017+00:00",
           "columns": [
             "timestamp_utc",
             "bot",
@@ -337,14 +337,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T21:39:20.595138+00:00",
-      "last_successful_at": "2026-12-02T21:39:20.595138+00:00",
-      "total_archived_records": 22351,
-      "last_run_added": 265,
+      "last_attempted_at": "2026-12-02T22:41:18.080512+00:00",
+      "last_successful_at": "2026-12-02T22:41:18.080512+00:00",
+      "total_archived_records": 23585,
+      "last_run_added": 288,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 20087,
+      "last_run_duplicates_skipped": 20109,
       "earliest_timestamp": "2026-12-01T22:29:24.800085+00:00",
-      "latest_timestamp": "2026-12-02T21:39:54.898989+00:00",
+      "latest_timestamp": "2026-12-02T22:42:04.508017+00:00",
       "columns": [
         "timestamp_utc",
         "bot",
@@ -455,8 +455,8 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T21:39:20.595138+00:00",
-      "last_successful_at": "2026-12-02T21:39:20.595138+00:00",
+      "last_attempted_at": "2026-12-02T22:41:18.080512+00:00",
+      "last_successful_at": "2026-12-02T22:41:18.080512+00:00",
       "total_archived_records": 29,
       "last_run_added": 0,
       "last_run_updated": 0,
@@ -504,13 +504,13 @@
       "format": "parquet",
       "partition_dir": "parquet/monitor_ticks",
       "partition_count": 1,
-      "total_bytes": 9950,
+      "total_bytes": 12488,
       "partitions": {
         "2026-12-02": {
-          "rows": 72,
-          "bytes": 9950,
+          "rows": 130,
+          "bytes": 12488,
           "earliest": "2026-12-02T18:24:43.678607+00:00",
-          "latest": "2026-12-02T20:04:53.988312+00:00",
+          "latest": "2026-12-02T22:42:10.108164+00:00",
           "columns": [
             "tick_id",
             "scheduled_at",
@@ -540,14 +540,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-02T21:39:20.595138+00:00",
-      "last_successful_at": "2026-12-02T21:39:20.595138+00:00",
-      "total_archived_records": 72,
-      "last_run_added": 0,
+      "last_attempted_at": "2026-12-02T22:41:18.080512+00:00",
+      "last_successful_at": "2026-12-02T22:41:18.080512+00:00",
+      "total_archived_records": 130,
+      "last_run_added": 58,
       "last_run_updated": 0,
       "last_run_duplicates_skipped": 72,
       "earliest_timestamp": "2026-12-02T18:24:43.678607+00:00",
-      "latest_timestamp": "2026-12-02T20:04:53.988312+00:00",
+      "latest_timestamp": "2026-12-02T22:42:10.108164+00:00",
       "columns": [
         "tick_id",
         "scheduled_at",
