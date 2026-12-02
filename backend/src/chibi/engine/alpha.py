@@ -675,8 +675,34 @@ async def run_alpha_node(
                         ohlcv_status_by_mint[cand.mint] = "fresh_5m_candles"
                         ohlcv_age_by_mint[cand.mint] = round(max(0.0, now_ts - ohlcv_last_ok_at), 1)
                     else:
-                        ohlcv_status_by_mint[cand.mint] = "insufficient_closed_candles"
-                        ohlcv_age_by_mint[cand.mint] = None
+                        res1 = gecko.get_cached_ohlcv(cand.pair_address, aggregate=1, now_ts=now_ts)
+                        ok1 = False
+                        closed1 = []
+                        if res1 is not None:
+                            ok1, _ = evaluate_ohlcv_provenance(
+                                res1, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
+                            )
+                            closed1 = normalize_and_filter_candles(res1.candles, bar_seconds=60, decision_ts=now_ts) if ok1 else []
+                        if ok1 and len(closed1) >= 15:
+                            candles = closed1
+                            tf = "1m_fallback"
+                            ohlcv_ok = True
+                            ohlcv_last_ok_at = res1.last_ok_at or now_ts
+                            ohlcv_source = res1.source
+                            ohlcv_status_by_mint[cand.mint] = "fresh_1m_fallback_candles"
+                            ohlcv_age_by_mint[cand.mint] = round(max(0.0, now_ts - ohlcv_last_ok_at), 1)
+                        else:
+                            if res1 is None:
+                                gecko.enqueue_ohlcv_enrichment(
+                                    cand.pair_address,
+                                    aggregate=1,
+                                    limit=30,
+                                    priority=1 if idx_e < 3 else 2,
+                                    allow_1m_fallback=False,
+                                    now_ts=now_ts,
+                                )
+                            ohlcv_status_by_mint[cand.mint] = "insufficient_5m_1m_queued"
+                            ohlcv_age_by_mint[cand.mint] = None
                 else:
                     gecko.enqueue_ohlcv_enrichment(
                         cand.pair_address,
@@ -778,7 +804,7 @@ async def run_alpha_node(
                     "leg2_score": leg2_sc,
                     "ohlcv_status": ohlcv_status_by_mint.get(mint, "unavailable_optional_context"),
                     "ohlcv_age_seconds": ohlcv_age_by_mint.get(mint),
-                    "sampled_observations": snapshots.summarize(mint) if snapshots is not None else None,
+                    "sampled_observations": snapshots.summarize(mint, pair_address=cand.pair_address, now_ts=now_ts) if snapshots is not None else None,
                     "prev_supplied_context": prev_sc.get("supplied_context") or {},
                     "seconds_since_prev_assessment": sec_since_prev,
                 }

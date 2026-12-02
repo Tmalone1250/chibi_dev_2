@@ -384,6 +384,8 @@ async def run_scanner_node(
         if snapshots is not None:
             snapshots.record(
                 mint,
+                pair_address=cand.pair_address,
+                market_data_source="dexscreener_pinned_pair",
                 price_usd=cand.price_usd,
                 market_cap_usd=cand.market_cap_usd,
                 liquidity_usd=cand.liquidity_usd,

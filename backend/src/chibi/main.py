@@ -87,17 +87,14 @@ async def run_autonomous_loop(
             logger.exception("LangGraph tick error: %s", exc)
             focus_state = st["focus_state"]
 
-        # Prioritize open positions in background OHLCV enrichment queue and drain non-blockingly
+        # Enqueue open positions for background OHLCV enrichment (0ms non-blocking; worker drains separately)
         try:
             for pos in list(st.get("chart_positions") or []) + list(st.get("whale_positions") or []):
                 paddr = pos.get("pair_address") if isinstance(pos, dict) else None
                 if paddr:
                     gecko.enqueue_ohlcv_enrichment(paddr, aggregate=5, limit=30, priority=0)
-            await gecko.process_enrichment_queue(
-                http_client, max_items=config.GECKOTERMINAL_BACKGROUND_ENRICH_PER_TICK
-            )
         except Exception as exc:
-            logger.debug("Background OHLCV enrichment error: %s", exc)
+            logger.debug("Open-position OHLCV enqueue error: %s", exc)
 
         sleep_sec = (
             config.SCAN_POLL_SECONDS
@@ -105,6 +102,31 @@ async def run_autonomous_loop(
             else config.MONITOR_POLL_SECONDS
         )
         await asyncio.sleep(sleep_sec)
+
+
+async def run_gecko_enrichment_worker(
+    *,
+    config: AgentConfig,
+    gecko: GeckoTerminalClient,
+    http_client: httpx.AsyncClient,
+    poll_seconds: float = 3.0,
+) -> None:
+    """Independent, supervised async worker draining the GeckoTerminal OHLCV enrichment queue."""
+    try:
+        while True:
+            try:
+                await gecko.process_enrichment_queue(
+                    http_client,
+                    max_items=config.GECKOTERMINAL_BACKGROUND_ENRICH_PER_TICK,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("GeckoTerminal enrichment worker error: %s", exc)
+            await asyncio.sleep(poll_seconds)
+    except asyncio.CancelledError:
+        logger.info("[EnrichmentWorker] Shutting down cleanly")
+        raise
 
 
 async def run_whale_loop(
@@ -127,10 +149,10 @@ async def run_whale_loop(
                 jupiter=jupiter,
                 gecko=gecko,
                 safety_gate=safety_gate,
-                decision_client=decision_client,
-                snapshots=snapshots,
             )
             has_open = bool(res.get("whale_positions"))
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             logger.exception("Whale lane tick error: %s", exc)
             has_open = False
@@ -208,9 +230,21 @@ async def async_main() -> None:
                 safety_gate=safety_gate,
                 decision_client=decision_client,
                 snapshots=snapshots,
-            )
+            ),
+            name="chibi-autonomous-loop",
         ),
-        asyncio.create_task(run_outcome_tracker_loop(tracker, config, http_client)),
+        asyncio.create_task(
+            run_gecko_enrichment_worker(
+                config=config,
+                gecko=gecko,
+                http_client=http_client,
+            ),
+            name="chibi-gecko-enrichment-worker",
+        ),
+        asyncio.create_task(
+            run_outcome_tracker_loop(tracker, config, http_client),
+            name="chibi-outcome-tracker",
+        ),
     ]
     if config.WHALE_STRATEGY_ENABLED:
         tasks.append(
@@ -223,17 +257,25 @@ async def async_main() -> None:
                     jupiter=jupiter,
                     gecko=gecko,
                     safety_gate=safety_gate,
-                )
+                ),
+                name="chibi-whale-loop",
             )
         )
     if config.ENABLE_X_DISCOVERY:
-        tasks.append(asyncio.create_task(run_x_discovery_loop(config, db, http_client)))
+        tasks.append(
+            asyncio.create_task(
+                run_x_discovery_loop(config, db, http_client),
+                name="chibi-x-discovery",
+            )
+        )
 
     try:
         await server.serve()
     finally:
         for t in tasks:
             t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         await http_client.aclose()
         db.close()
 
