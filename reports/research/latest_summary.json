@@ -1,56 +1,56 @@
 {
-  "generated_at_utc": "2026-12-02T17:32:45.401471+00:00",
+  "generated_at_utc": "2026-12-02T20:38:15.447803+00:00",
   "reporting_window": {
     "decisions_earliest": "2026-12-02T01:32:38.467656+00:00",
-    "decisions_latest": "2026-12-02T17:31:53.449662+00:00",
+    "decisions_latest": "2026-12-02T20:37:49.392293+00:00",
     "trades_earliest": "2026-12-02T00:32:33.886992+00:00",
-    "trades_latest": "2026-12-02T17:02:04.862009+00:00"
+    "trades_latest": "2026-12-02T20:04:54.789920+00:00"
   },
   "decisions_and_assessments": {
-    "total_evaluation_events": 15542,
-    "unique_mints_evaluated": 665,
-    "unique_assessment_ids": 6737,
-    "total_assessment_versions": 7057,
-    "independent_fresh_assessments": 6436,
+    "total_evaluation_events": 17711,
+    "unique_mints_evaluated": 752,
+    "unique_assessment_ids": 7805,
+    "total_assessment_versions": 8125,
+    "independent_fresh_assessments": 7504,
     "conflicted_assessments": 461,
-    "buy_recommendations": 899,
-    "buy_recommendation_rate": 0.0578,
-    "qualifying_buys": 19,
+    "buy_recommendations": 992,
+    "buy_recommendation_rate": 0.056,
+    "qualifying_buys": 21,
     "qualifying_buy_rate": 0.0012,
-    "execution_attempts": 19,
-    "executed_entries": 19,
+    "execution_attempts": 21,
+    "executed_entries": 21,
     "execution_conversion_from_qualifying": 1.0,
-    "blocked_entries": 14236
+    "blocked_entries": 16373
   },
   "closed_trade_performance": {
-    "total_closed_trades": 24,
-    "known_net_pnl_trades": 24,
+    "total_closed_trades": 29,
+    "known_net_pnl_trades": 29,
     "unknown_net_pnl_trades": 0,
-    "wins": 9,
-    "losses": 15,
-    "win_rate": 0.375,
-    "net_pnl_sol": -0.051318,
-    "gross_profit_sol": 0.187525,
-    "gross_loss_sol": 0.238843,
-    "profit_factor": 0.7851,
-    "expectancy_sol": -0.002138,
-    "avg_hold_seconds": 322.9
+    "wins": 10,
+    "losses": 19,
+    "win_rate": 0.3448,
+    "net_pnl_sol": -0.208032,
+    "gross_profit_sol": 0.190923,
+    "gross_loss_sol": 0.398955,
+    "profit_factor": 0.4786,
+    "expectancy_sol": -0.007174,
+    "avg_hold_seconds": 285.9
   },
   "monitoring_health": {
-    "total_monitor_ticks": 0,
-    "total_position_evaluations": 0,
-    "observed_interval_p50_s": null,
-    "observed_interval_p95_s": null,
-    "observed_interval_max_s": null,
-    "missed_deadlines": 0,
+    "total_monitor_ticks": 72,
+    "total_position_evaluations": 72,
+    "observed_interval_p50_s": 5.001,
+    "observed_interval_p95_s": 13.706,
+    "observed_interval_max_s": 21.883,
+    "missed_deadlines": 19,
     "stale_valuations": 0,
-    "threshold_overshoot_avg_pct": null,
-    "threshold_overshoot_max_pct": null,
-    "protective_exit_actions_with_telemetry": 0,
-    "protective_exit_latency_p50_ms": null,
-    "protective_exit_latency_max_ms": null,
-    "trigger_to_fill_deterioration_avg_sol": null,
-    "trigger_to_fill_deterioration_worst_sol": null
+    "threshold_overshoot_avg_pct": 2.58,
+    "threshold_overshoot_max_pct": 6.52,
+    "protective_exit_actions_with_telemetry": 4,
+    "protective_exit_latency_p50_ms": 1245.6,
+    "protective_exit_latency_max_ms": 1531.6,
+    "trigger_to_fill_deterioration_avg_sol": -0.000192,
+    "trigger_to_fill_deterioration_worst_sol": -0.000901
   },
   "configuration_cohorts": [
     {
@@ -124,6 +124,18 @@
       "min_liquidity_usd": 10000.0,
       "first_seen_at": "2026-12-02T17:00:47.772803+00:00",
       "last_seen_at": "2026-12-02T17:31:47.848798+00:00"
+    },
+    {
+      "config_id": "7782901b114635fa",
+      "deployment_revision": "38425e6",
+      "execution_mode": "paper",
+      "entry_mode": "GEMINI_AUTONOMOUS_ENTRY",
+      "model_id": null,
+      "trade_size_sol": null,
+      "min_confidence": 0.65,
+      "min_liquidity_usd": 10000.0,
+      "first_seen_at": "2026-12-02T17:47:17.779103+00:00",
+      "last_seen_at": "2026-12-02T20:37:47.762915+00:00"
     }
   ]
 }

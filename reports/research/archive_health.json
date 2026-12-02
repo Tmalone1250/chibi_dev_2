@@ -1,85 +1,85 @@
 {
-  "generated_at_utc": "2026-12-02T17:32:45.401471+00:00",
+  "generated_at_utc": "2026-12-02T20:38:15.447803+00:00",
   "table_counts": {
-    "ai_assessments": 7057,
-    "decision_events": 15542,
-    "discovery_events": 80683,
-    "agent_actions": 18828,
-    "closed_trades": 24,
-    "monitor_ticks": 0,
-    "archival_runs": 20,
+    "ai_assessments": 8125,
+    "decision_events": 17711,
+    "discovery_events": 94571,
+    "agent_actions": 40229,
+    "closed_trades": 29,
+    "monitor_ticks": 72,
+    "archival_runs": 32,
     "archival_failures": 1,
     "coverage_gaps": 0,
-    "record_conflicts": 782
+    "record_conflicts": 19610
   },
   "recent_runs": [
     {
-      "run_id": "run:2026-12-02T17:31:47.848798+00:00:fc44ed77",
-      "started_at": "2026-12-02T17:31:47.848798+00:00",
-      "finished_at": "2026-12-02T17:32:34.462958+00:00",
-      "status": "PARTIAL_FAILURE",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-02T17:16:17.819950+00:00:52aed137",
-      "started_at": "2026-12-02T17:16:17.819950+00:00",
-      "finished_at": "2026-12-02T17:16:58.516362+00:00",
+      "run_id": "run:2026-12-02T20:37:47.762915+00:00:6259d8cd",
+      "started_at": "2026-12-02T20:37:47.762915+00:00",
+      "finished_at": "2026-12-02T20:38:12.954940+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T17:00:47.772803+00:00:68937b1b",
-      "started_at": "2026-12-02T17:00:47.772803+00:00",
-      "finished_at": "2026-12-02T17:01:23.426543+00:00",
+      "run_id": "run:2026-12-02T20:22:17.773112+00:00:480352bf",
+      "started_at": "2026-12-02T20:22:17.773112+00:00",
+      "finished_at": "2026-12-02T20:22:50.376783+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T16:45:17.791977+00:00:d61834a1",
-      "started_at": "2026-12-02T16:45:17.791977+00:00",
-      "finished_at": "2026-12-02T16:45:39.851132+00:00",
+      "run_id": "run:2026-12-02T20:06:48.983764+00:00:89f8080a",
+      "started_at": "2026-12-02T20:06:48.983764+00:00",
+      "finished_at": "2026-12-02T20:07:03.619344+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T16:29:50.815240+00:00:7cef9427",
-      "started_at": "2026-12-02T16:29:50.815240+00:00",
-      "finished_at": "2026-12-02T16:30:04.057096+00:00",
+      "run_id": "run:2026-12-02T19:51:33.619984+00:00:f61f94a8",
+      "started_at": "2026-12-02T19:51:33.619984+00:00",
+      "finished_at": "2026-12-02T19:51:57.374646+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T16:14:23.362536+00:00:d326cc0f",
-      "started_at": "2026-12-02T16:14:23.362536+00:00",
-      "finished_at": "2026-12-02T16:14:36.028549+00:00",
+      "run_id": "run:2026-12-02T19:35:53.554867+00:00:7ef48c75",
+      "started_at": "2026-12-02T19:35:53.554867+00:00",
+      "finished_at": "2026-12-02T19:36:09.389493+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T15:58:47.801590+00:00:b2646a94",
-      "started_at": "2026-12-02T15:58:47.801590+00:00",
-      "finished_at": "2026-12-02T15:58:58.671705+00:00",
+      "run_id": "run:2026-12-02T19:20:17.775853+00:00:3ba1c3c5",
+      "started_at": "2026-12-02T19:20:17.775853+00:00",
+      "finished_at": "2026-12-02T19:20:41.091017+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T15:43:17.769212+00:00:add731d3",
-      "started_at": "2026-12-02T15:43:17.769212+00:00",
-      "finished_at": "2026-12-02T15:43:50.355485+00:00",
+      "run_id": "run:2026-12-02T19:04:52.711923+00:00:97f6d2b5",
+      "started_at": "2026-12-02T19:04:52.711923+00:00",
+      "finished_at": "2026-12-02T19:05:07.300759+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T15:27:47.792397+00:00:52bc4ba4",
-      "started_at": "2026-12-02T15:27:47.792397+00:00",
-      "finished_at": "2026-12-02T15:28:14.652557+00:00",
+      "run_id": "run:2026-12-02T18:49:26.224614+00:00:70769a25",
+      "started_at": "2026-12-02T18:49:26.224614+00:00",
+      "finished_at": "2026-12-02T18:49:53.085248+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T15:12:23.270807+00:00:33a00acf",
-      "started_at": "2026-12-02T15:12:23.270807+00:00",
-      "finished_at": "2026-12-02T15:12:46.815465+00:00",
+      "run_id": "run:2026-12-02T18:33:54.549423+00:00:8342c39e",
+      "started_at": "2026-12-02T18:33:54.549423+00:00",
+      "finished_at": "2026-12-02T18:34:12.110639+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-02T18:18:20.589025+00:00:c5dd34a7",
+      "started_at": "2026-12-02T18:18:20.589025+00:00",
+      "finished_at": "2026-12-02T18:18:32.916844+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     }
@@ -91,7 +91,7 @@
       "timestamp_utc": "2026-12-02T17:31:47.848798+00:00",
       "dataset": "monitor_ticks",
       "error": "HTTP 404 from /api/export/monitor-ticks.csv?limit=20000",
-      "recovered_at": null
+      "recovered_at": "2026-12-02T17:47:17.779103+00:00"
     }
   ]
 }
