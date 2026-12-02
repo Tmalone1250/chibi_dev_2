@@ -19,7 +19,11 @@ from chibi.clients.geckoterminal import (
     evaluate_ohlcv_provenance,
     normalize_and_filter_candles,
 )
-from chibi.clients.gemini_decisions import GeminiDecisionClient
+from chibi.clients.gemini_decisions import (
+    GeminiDecisionClient,
+    compute_local_opportunity_signal,
+    needs_fresh_autonomous_reassessment,
+)
 from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig
 from chibi.domain.models import (
@@ -34,6 +38,263 @@ from chibi.storage.database import AgentDatabase, utc_now
 from chibi.strategies.scalper_engine import evaluate_scalper_entry
 
 logger = logging.getLogger("chibi.engine.alpha")
+
+
+def evaluate_gemini_autonomous_eligibility(
+    cand: CandidateToken,
+    dec: AlphaDecision,
+    *,
+    soak_seconds: float,
+    safety_passed: bool,
+    config: AgentConfig,
+    now_ts: float | None = None,
+) -> tuple[bool, str, list[EligibilityGateResult], list[str], list[str]]:
+    """Evaluate mandatory-only gates for paper-only GEMINI_AUTONOMOUS_ENTRY.
+
+    Fresh Gemini Decision 1 is the sole discretionary authority: narrative score,
+    momentum score, absolute 1h volume, vampire score, chart setups, breakout scores,
+    and legacy hunting lanes NEVER veto entry in this mode.
+    """
+    gates: list[EligibilityGateResult] = []
+    eval_now = now_ts if now_ts is not None else utc_now().timestamp()
+
+    def _add(
+        gate: str,
+        category: str,
+        mode: str,
+        observed: Any,
+        threshold: Any,
+        status: str,
+        detail: str,
+    ) -> None:
+        gates.append(
+            EligibilityGateResult(
+                gate=gate,
+                category=category,  # type: ignore[arg-type]
+                mode=mode,  # type: ignore[arg-type]
+                observed=observed,
+                threshold=threshold,
+                status=status,  # type: ignore[arg-type]
+                detail=detail,
+            )
+        )
+
+    # 1. Paper-only mode (MANDATORY)
+    _add(
+        "paper_only_mode",
+        "MANDATORY",
+        "ENFORCED",
+        config.EXECUTION_MODE,
+        "paper",
+        "PASS" if config.EXECUTION_MODE == "paper" else "FAIL",
+        "PAPER_MODE_OK" if config.EXECUTION_MODE == "paper" else "GEMINI_AUTONOMOUS_PAPER_ONLY",
+    )
+
+    # 2. Mode enabled (MANDATORY)
+    _add(
+        "gemini_autonomous_enabled",
+        "MANDATORY",
+        "ENFORCED",
+        bool(config.GEMINI_AUTONOMOUS_ENTRY_ENABLED),
+        True,
+        "PASS" if config.GEMINI_AUTONOMOUS_ENTRY_ENABLED else "FAIL",
+        "ENABLED" if config.GEMINI_AUTONOMOUS_ENTRY_ENABLED else "GEMINI_AUTONOMOUS_DISABLED",
+    )
+
+    # 3. Token safety (MANDATORY)
+    _add(
+        "token_safety",
+        "MANDATORY",
+        "ENFORCED",
+        bool(safety_passed),
+        True,
+        "PASS" if safety_passed else "FAIL",
+        "SAFETY_PASSED" if safety_passed else "SAFETY_UNVERIFIED",
+    )
+
+    # 4. Watchlist soak (MANDATORY)
+    soak_ok = soak_seconds >= config.GEMINI_AUTONOMOUS_MIN_SOAK_SECONDS
+    _add(
+        "watchlist_soak",
+        "MANDATORY",
+        "ENFORCED",
+        round(soak_seconds, 1),
+        config.GEMINI_AUTONOMOUS_MIN_SOAK_SECONDS,
+        "PASS" if soak_ok else "FAIL",
+        f"SOAKED ({int(soak_seconds)}s)"
+        if soak_ok
+        else f"SOAKING ({int(soak_seconds)}/{int(config.GEMINI_AUTONOMOUS_MIN_SOAK_SECONDS)}s)",
+    )
+
+    # 5. Valid pinned pool identity (MANDATORY)
+    pool_ok = is_valid_pool_address(cand.pair_address, cand.mint)
+    _add(
+        "pool_identity",
+        "MANDATORY",
+        "ENFORCED",
+        cand.pair_address or None,
+        "valid_solana_pool_address",
+        "PASS" if pool_ok else "FAIL",
+        "PINNED_POOL_VALID" if pool_ok else "INVALID_PINNED_POOL",
+    )
+
+    # 6. Fresh Gemini provenance (MANDATORY — never authorize cache, fallback, or error)
+    is_api_error = dec.assessment_source == "decision_api_error" or dec.rationale.startswith("Decision API error")
+    is_fallback = dec.assessment_source == "deterministic_fallback" or str(dec.assessment_id or "").startswith("fb-")
+    is_cached = dec.from_narrative_cache or dec.assessment_source == "narrative_cache"
+    if is_api_error:
+        _add("decision_provenance", "MANDATORY", "ENFORCED", "decision_api_error", "gemini_live", "FAIL", "DECISION_API_ERROR")
+    elif is_fallback:
+        _add("decision_provenance", "MANDATORY", "ENFORCED", "deterministic_fallback", "gemini_live", "FAIL", "FALLBACK_DECISION_NOT_AUTHORIZED")
+    elif is_cached:
+        _add("decision_provenance", "MANDATORY", "ENFORCED", "narrative_cache", "gemini_live", "FAIL", "CACHED_DECISION_NOT_AUTHORIZED")
+    else:
+        _add("decision_provenance", "MANDATORY", "ENFORCED", "gemini_live", "gemini_live", "PASS", "FRESH_GEMINI_DECISION")
+
+    # 7. Assessment freshness (MANDATORY)
+    age_sec: float | None = None
+    if dec.assessed_at:
+        try:
+            dt = datetime.fromisoformat(dec.assessed_at)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_sec = max(0.0, eval_now - dt.timestamp())
+        except Exception:
+            age_sec = None
+    fresh_ok = age_sec is not None and age_sec <= config.GEMINI_AUTONOMOUS_FRESH_TTL_SECONDS
+    _add(
+        "assessment_freshness",
+        "MANDATORY",
+        "ENFORCED",
+        round(age_sec, 1) if age_sec is not None else None,
+        config.GEMINI_AUTONOMOUS_FRESH_TTL_SECONDS,
+        "PASS" if fresh_ok else "FAIL",
+        f"FRESH ({int(age_sec)}s)" if (fresh_ok and age_sec is not None) else "STALE_ASSESSMENT",
+    )
+
+    # 8. Fresh Gemini action == BUY (MANDATORY)
+    action_ok = dec.action == "BUY"
+    _add(
+        "ai_action",
+        "MANDATORY",
+        "ENFORCED",
+        dec.action,
+        "BUY",
+        "PASS" if action_ok else "FAIL",
+        "AI_ACTION_BUY" if action_ok else f"AI_ACTION_{dec.action}",
+    )
+
+    # 9. Minimum BUY confidence >= 0.65 (MANDATORY)
+    conf_ok = dec.action_confidence >= config.GEMINI_AUTONOMOUS_MIN_CONFIDENCE
+    _add(
+        "buy_confidence",
+        "MANDATORY",
+        "ENFORCED",
+        round(dec.action_confidence, 4),
+        config.GEMINI_AUTONOMOUS_MIN_CONFIDENCE,
+        "PASS" if conf_ok else "FAIL",
+        f"CONFIDENCE_OK ({int(dec.action_confidence * 100)}%)"
+        if conf_ok
+        else f"LOW_CONFIDENCE ({int(dec.action_confidence * 100)}% < {int(config.GEMINI_AUTONOMOUS_MIN_CONFIDENCE * 100)}%)",
+    )
+
+    # 10. Market data integrity — fail-closed on missing/non-finite/malformed data (MANDATORY)
+    market_data_valid = (
+        math.isfinite(cand.market_cap_usd)
+        and cand.market_cap_usd > 0
+        and math.isfinite(cand.liquidity_usd)
+        and cand.liquidity_usd > 0
+        and math.isfinite(cand.volume_1h_usd)
+        and cand.volume_1h_usd >= 0
+    )
+    _add(
+        "market_data_integrity",
+        "MANDATORY",
+        "ENFORCED",
+        {
+            "mc_usd": cand.market_cap_usd if math.isfinite(cand.market_cap_usd) else str(cand.market_cap_usd),
+            "liq_usd": cand.liquidity_usd if math.isfinite(cand.liquidity_usd) else str(cand.liquidity_usd),
+            "vol_1h_usd": cand.volume_1h_usd if math.isfinite(cand.volume_1h_usd) else str(cand.volume_1h_usd),
+        },
+        "finite_positive_mc_liq_nonneg_vol",
+        "PASS" if market_data_valid else "FAIL",
+        "MARKET_DATA_VALID" if market_data_valid else "MISSING_OR_MALFORMED_MARKET_DATA",
+    )
+
+    # 11. Autonomous minimum liquidity ($10,000 paper-only; legacy MIN_LIQUIDITY_USD in live) (MANDATORY)
+    min_liq = config.gemini_autonomous_min_liquidity_usd()
+    liq_ok = math.isfinite(cand.liquidity_usd) and cand.liquidity_usd >= min_liq
+    _add(
+        "minimum_liquidity",
+        "MANDATORY",
+        "ENFORCED",
+        round(cand.liquidity_usd, 2) if math.isfinite(cand.liquidity_usd) else None,
+        min_liq,
+        "PASS" if liq_ok else "FAIL",
+        f"LIQUIDITY_OK (${cand.liquidity_usd:,.0f})"
+        if liq_ok
+        else (f"LOW_LIQUIDITY (${cand.liquidity_usd:,.0f} < ${min_liq:,.0f})" if math.isfinite(cand.liquidity_usd) else "LOW_LIQUIDITY (invalid)"),
+    )
+
+    # 12. Market-cap bounds (observation bounds in paper; legacy bounds in live) (MANDATORY)
+    min_mc, max_mc = config.gemini_autonomous_mc_bounds()
+    mc_ok = math.isfinite(cand.market_cap_usd) and (min_mc <= cand.market_cap_usd <= max_mc)
+    _add(
+        "market_cap_bounds",
+        "MANDATORY",
+        "ENFORCED",
+        round(cand.market_cap_usd, 2) if math.isfinite(cand.market_cap_usd) else None,
+        {"min_usd": min_mc, "max_usd": max_mc},
+        "PASS" if mc_ok else "FAIL",
+        f"MC_OK (${cand.market_cap_usd:,.0f})"
+        if mc_ok
+        else (f"MC_OUT_OF_RANGE (${cand.market_cap_usd:,.0f})" if math.isfinite(cand.market_cap_usd) else "MC_OUT_OF_RANGE (invalid)"),
+    )
+
+    blocking_reasons = [g.detail for g in gates if g.status == "FAIL"]
+    if blocking_reasons:
+        return False, " | ".join(blocking_reasons), gates, blocking_reasons, []
+    return True, "APPROVED:GEMINI_AUTONOMOUS_ENTRY", gates, [], []
+
+
+def select_fair_autonomous_batch(
+    safe_entries: list[dict[str, Any]],
+    *,
+    batch_size: int,
+    fair_share_slots: int,
+) -> list[dict[str, Any]]:
+    """Fair candidate scheduler: reserve slots for unassessed / least-recently-assessed tokens
+    so the highest-ranked tokens cannot indefinitely monopolize fresh Gemini evaluations.
+    """
+    if len(safe_entries) <= batch_size:
+        return list(safe_entries)
+    fair_n = max(0, min(fair_share_slots, batch_size // 2))
+    rank_n = max(1, batch_size - fair_n)
+
+    def _rank_key(w: dict[str, Any]) -> float:
+        return float((w.get("leg2_breakdown") or {}).get("rank_score") or 0.0)
+
+    def _staleness_key(w: dict[str, Any]) -> tuple[int, str]:
+        sc = w.get("latest_scores") or {}
+        if sc.get("assessment_source") != "gemini_live" or not sc.get("assessed_at"):
+            return (0, str(w.get("added_at") or ""))
+        return (1, str(sc.get("assessed_at") or ""))
+
+    ranked = sorted(safe_entries, key=_rank_key, reverse=True)
+    chosen: list[dict[str, Any]] = []
+    chosen_mints: set[str] = set()
+
+    for w in ranked[:rank_n]:
+        chosen.append(w)
+        chosen_mints.add(w["mint"])
+
+    remaining = [w for w in safe_entries if w["mint"] not in chosen_mints]
+    remaining.sort(key=_staleness_key)
+    for w in remaining[: batch_size - len(chosen)]:
+        chosen.append(w)
+        chosen_mints.add(w["mint"])
+
+    return chosen
 
 
 def evaluate_ai_directed_eligibility(
@@ -341,19 +602,28 @@ async def run_alpha_node(
     now_dt = utc_now()
     now_ts = now_dt.timestamp()
     enabled_strats = config.enabled_chart_strategies()
-    ai_directed_active = config.is_ai_directed_active()
-    deterministic_strats = enabled_strats - {"AI_DIRECTED_ENTRY"}
+    gemini_autonomous_active = config.is_gemini_autonomous_active()
+    ai_directed_active = (not gemini_autonomous_active) and config.is_ai_directed_active()
+    deterministic_strats = enabled_strats - {"GEMINI_AUTONOMOUS_ENTRY", "AI_DIRECTED_ENTRY"}
 
     watchlist = db.get_watchlist()
     safe_mints = {
         c["mint"] for c in (state.get("safe_candidates") or []) if isinstance(c, dict) and c.get("mint")
     }
     safe_entries = [w for w in watchlist if w["mint"] in safe_mints and w.get("safety_passed")]
-    safe_entries.sort(
-        key=lambda w: float((w.get("leg2_breakdown") or {}).get("rank_score") or 0.0),
-        reverse=True,
-    )
-    safe_entries = safe_entries[: max(1, int(config.AI_CANDIDATE_BATCH_SIZE))]
+    batch_limit = max(1, int(config.AI_CANDIDATE_BATCH_SIZE))
+    if gemini_autonomous_active:
+        safe_entries = select_fair_autonomous_batch(
+            safe_entries,
+            batch_size=batch_limit,
+            fair_share_slots=config.GEMINI_AUTONOMOUS_FAIR_SHARE_SLOTS,
+        )
+    else:
+        safe_entries.sort(
+            key=lambda w: float((w.get("leg2_breakdown") or {}).get("rank_score") or 0.0),
+            reverse=True,
+        )
+        safe_entries = safe_entries[:batch_limit]
     if not safe_entries:
         return {"pending_order": None}
 
@@ -427,10 +697,72 @@ async def run_alpha_node(
                     ohlcv_source=ohlcv_source,
                 )
 
-    # 2. Gemini Decisions batch evaluation (30m narrative cache for routine monitoring)
-    decisions = await decision_client.evaluate_batch(
-        candidates, config=config, breakout_scores=bt_score_by_mint
-    )
+    # 2. Gemini Decisions evaluation
+    local_signal_by_mint: dict[str, dict[str, Any]] = {}
+    reassess_reason_by_mint: dict[str, str] = {}
+    decisions: dict[str, AlphaDecision] = {}
+
+    if gemini_autonomous_active:
+        to_assess: list[CandidateToken] = []
+        history_by_mint: dict[str, dict[str, Any]] = {}
+        for entry in safe_entries:
+            mint = entry["mint"]
+            cand = next(c for c in candidates if c.mint == mint)
+            sig = scalper_by_mint[mint]
+            leg2_sc = float(entry.get("leg2_score") or 0.0)
+            bt_sc = bt_score_by_mint.get(mint, 0)
+            local_sig = compute_local_opportunity_signal(cand, breakout_score=bt_sc, leg2_score=leg2_sc)
+            local_signal_by_mint[mint] = local_sig
+
+            prev_sc = entry.get("latest_scores") or {}
+            need_fresh, r_reason = needs_fresh_autonomous_reassessment(
+                cand, prev_sc, now_ts=now_ts, config=config
+            )
+            reassess_reason_by_mint[mint] = r_reason
+            if need_fresh:
+                sec_since_prev: float | None = None
+                if prev_sc.get("assessed_at"):
+                    try:
+                        pdt = datetime.fromisoformat(str(prev_sc["assessed_at"]))
+                        if pdt.tzinfo is None:
+                            pdt = pdt.replace(tzinfo=timezone.utc)
+                        sec_since_prev = max(0.0, now_ts - pdt.timestamp())
+                    except Exception:
+                        sec_since_prev = None
+                history_by_mint[mint] = {
+                    "entry_liquidity_usd": float(entry.get("entry_liquidity_usd") or 0.0),
+                    "peak_mc": float(entry.get("peak_mc") or 0.0),
+                    "low_mc": float(entry.get("low_mc") or 0.0),
+                    "soak_seconds": soak_sec_by_mint[mint],
+                    "dist_from_1h_high_pct": sig.dist_from_1h_high_pct,
+                    "rsi_5m": sig.rsi_5m,
+                    "breakout_score": bt_sc if sig.breakout_telemetry else None,
+                    "breakout_state": sig.breakout_telemetry.state if sig.breakout_telemetry else None,
+                    "leg2_score": leg2_sc,
+                    "prev_supplied_context": prev_sc.get("supplied_context") or {},
+                    "seconds_since_prev_assessment": sec_since_prev,
+                }
+                to_assess.append(cand)
+            else:
+                # Reuse valid recent fresh Gemini assessment without redundant API call
+                reused = AlphaDecision.model_validate(
+                    {
+                        **prev_sc,
+                        "mint": mint,
+                        "symbol": cand.symbol,
+                    }
+                )
+                decisions[mint] = reused
+
+        if to_assess:
+            fresh_decisions = await decision_client.evaluate_autonomous_batch(
+                to_assess, config=config, history_by_mint=history_by_mint
+            )
+            decisions.update(fresh_decisions)
+    else:
+        decisions = await decision_client.evaluate_batch(
+            candidates, config=config, breakout_scores=bt_score_by_mint
+        )
 
     approved_pool: list[tuple[CandidateToken, str, AlphaDecision, dict[str, Any]]] = []
     latest_rationale = ""
@@ -488,7 +820,8 @@ async def run_alpha_node(
             vamp_strikes = 0
 
         if (
-            evict_reason is None
+            not gemini_autonomous_active
+            and evict_reason is None
             and is_fresh_assessment
             and soak_sec >= min_obs_sec
             and dec.narrative_strength < 2.0
@@ -560,7 +893,25 @@ async def run_alpha_node(
         blocking_reasons: list[str] = []
         advisory_flags: list[str] = []
 
-        if ai_directed_active:
+        if gemini_autonomous_active:
+            dec.local_opportunity_signal = local_signal_by_mint.get(mint)
+            dec.reassessment_reason = reassess_reason_by_mint.get(mint)
+            aut_ok, aut_reason, eval_gates, blocking_reasons, advisory_flags = evaluate_gemini_autonomous_eligibility(
+                cand,
+                dec,
+                soak_seconds=soak_sec,
+                safety_passed=bool(entry.get("safety_passed", False)),
+                config=config,
+                now_ts=now_ts,
+            )
+            if aut_ok:
+                approved = True
+                entry_eligible = True
+                chosen_strategy = "GEMINI_AUTONOMOUS_ENTRY"
+                entry_reason = aut_reason
+            else:
+                entry_reason = aut_reason
+        elif ai_directed_active:
             ai_ok, ai_reason, eval_gates, blocking_reasons, advisory_flags = evaluate_ai_directed_eligibility(
                 cand,
                 dec,
@@ -817,7 +1168,11 @@ async def run_alpha_node(
         amount_atomic=int(round(config.TRADE_SIZE_SOL * 1e9)),
         token_decimals=decimals,
         strategy=winner_strat,
-        reason=winner_strat if winner_strat == "AI_DIRECTED_ENTRY" else f"ALPHA_{winner_strat}",
+        reason=(
+            winner_strat
+            if winner_strat in ("GEMINI_AUTONOMOUS_ENTRY", "AI_DIRECTED_ENTRY")
+            else f"ALPHA_{winner_strat}"
+        ),
         rationale=winner_dec.rationale,
         entry_confidence=winner_dec.action_confidence,
         entry_assessment_source=winner_dec.assessment_source,

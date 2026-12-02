@@ -122,6 +122,8 @@ class AlphaDecision(BaseModel):
     advisory_flags: list[str] = Field(default_factory=list)
     execution_attempted: bool = False
     execution_outcome: str = "NOT_ATTEMPTED"
+    local_opportunity_signal: Optional[dict[str, Any]] = None
+    reassessment_reason: Optional[str] = None
     vamp_mode: Literal["DISABLED", "ADVISORY", "ENFORCED"] = "ADVISORY"
     vamp_classification: Literal["DISABLED", "CLEAR", "UNVERIFIED_SUSPICION", "SUBSTANTIATED_VAMP"] = "CLEAR"
     vamp_evidence_status: Literal["DISABLED", "NO_COMPARATIVE_EVIDENCE", "SUBSTANTIATED"] = "NO_COMPARATIVE_EVIDENCE"

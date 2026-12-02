@@ -137,6 +137,14 @@ export interface WatchlistSlot {
     advisory_flags?: string[];
     execution_attempted?: boolean;
     execution_outcome?: string;
+    local_opportunity_signal?: {
+      signal?: string;
+      score?: number;
+      buy_ratio_5m?: number;
+      vol_accel_x?: number;
+      is_model_decision?: boolean;
+    } | null;
+    reassessment_reason?: string | null;
   } | null;
   breakout_telemetry: BreakoutTelemetry | null;
 }
@@ -442,6 +450,10 @@ export interface TelemetryPayload {
   pending_orders_count?: number;
   pending_proposals_count?: number;
   enabled_chart_strategies?: string[];
+  entry_mode?: "GEMINI_AUTONOMOUS_ENTRY" | "AI_DIRECTED_ENTRY" | "LEGACY_DETERMINISTIC" | string;
+  gemini_autonomous_entry_enabled?: boolean;
+  gemini_autonomous_min_confidence?: number;
+  gemini_autonomous_min_liquidity_usd?: number;
   ai_directed_entry_enabled?: boolean;
   ai_directed_min_confidence?: number;
   ai_directed_min_mc_usd?: number;

@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 VALID_CHART_STRATEGIES: frozenset[str] = frozenset(
     {
+        "GEMINI_AUTONOMOUS_ENTRY",
         "AI_DIRECTED_ENTRY",
         "BREAKOUT_IGNITION",
         "SWEEP_RECLAIM",
@@ -132,6 +133,18 @@ class AgentConfig(BaseSettings):
     MIN_MOMENTUM_SCORE: float = 3.0
     MAX_VAMP_ENTRY: float = 0.55
 
+    # --- Paper-Only GEMINI_AUTONOMOUS_ENTRY ---
+    GEMINI_AUTONOMOUS_ENTRY_ENABLED: bool = False
+    GEMINI_AUTONOMOUS_MIN_CONFIDENCE: float = 0.65
+    GEMINI_AUTONOMOUS_MIN_LIQUIDITY_USD: float = 10_000.0
+    GEMINI_AUTONOMOUS_MIN_SOAK_SECONDS: float = 30.0
+    GEMINI_AUTONOMOUS_FRESH_TTL_SECONDS: float = 120.0
+    GEMINI_AUTONOMOUS_REASSESS_MC_DELTA_PCT: float = 10.0
+    GEMINI_AUTONOMOUS_REASSESS_LIQ_DELTA_PCT: float = 10.0
+    GEMINI_AUTONOMOUS_REASSESS_VOL_DELTA_PCT: float = 25.0
+    GEMINI_AUTONOMOUS_REASSESS_BUY_RATIO_DELTA: float = 0.12
+    GEMINI_AUTONOMOUS_FAIR_SHARE_SLOTS: int = 3
+
     # --- Paper-Only AI_DIRECTED_ENTRY & Autonomous Position Manager ---
     AI_DIRECTED_ENTRY_ENABLED: bool = False
     AI_DIRECTED_MIN_CONFIDENCE: float = 0.65
@@ -242,6 +255,33 @@ class AgentConfig(BaseSettings):
         raw = [s.strip().upper() for s in self.CHART_ENABLED_STRATEGIES.split(",") if s.strip()]
         valid = {s for s in raw if s in VALID_CHART_STRATEGIES}
         return valid or set(VALID_CHART_STRATEGIES)
+
+    def is_gemini_autonomous_active(self) -> bool:
+        """GEMINI_AUTONOMOUS_ENTRY is strictly paper-only and requires explicit opt-in."""
+        return (
+            self.EXECUTION_MODE == "paper"
+            and self.GEMINI_AUTONOMOUS_ENTRY_ENABLED
+            and "GEMINI_AUTONOMOUS_ENTRY" in self.enabled_chart_strategies()
+        )
+
+    def gemini_autonomous_min_liquidity_usd(self) -> float:
+        """Paper-only autonomous liquidity floor; live/legacy always uses MIN_LIQUIDITY_USD."""
+        if self.EXECUTION_MODE != "paper":
+            return self.MIN_LIQUIDITY_USD
+        return self.GEMINI_AUTONOMOUS_MIN_LIQUIDITY_USD
+
+    def gemini_autonomous_mc_bounds(self) -> tuple[float, float]:
+        """Paper-only autonomous MC bounds match configured observation bounds; live uses legacy bounds."""
+        if self.EXECUTION_MODE != "paper":
+            return (self.MIN_MC_USD, self.MAX_MC_USD)
+        return (self.OBSERVATION_MIN_MC_USD, self.OBSERVATION_MAX_MC_USD)
+
+    def active_entry_mode(self) -> str:
+        if self.is_gemini_autonomous_active():
+            return "GEMINI_AUTONOMOUS_ENTRY"
+        if self.is_ai_directed_active():
+            return "AI_DIRECTED_ENTRY"
+        return "LEGACY_DETERMINISTIC"
 
     def is_ai_directed_active(self) -> bool:
         """AI_DIRECTED_ENTRY is strictly paper-only and requires explicit opt-in."""

@@ -102,6 +102,8 @@ async def _execute_buy(
     now_iso: str,
     mode: str,
 ) -> dict[str, Any]:
+    if order.strategy == "GEMINI_AUTONOMOUS_ENTRY" and mode != "paper":
+        return {"executed": False, "reason": "GEMINI_AUTONOMOUS_PAPER_ONLY"}
     if order.strategy == "AI_DIRECTED_ENTRY" and mode != "paper":
         return {"executed": False, "reason": "AI_DIRECTED_PAPER_ONLY"}
     if order.override_strategy_cooldown and mode != "paper":
@@ -196,6 +198,16 @@ async def _execute_buy(
                 ledger.release_buy_reservation(res.reservation_id)
                 released = True
                 return {"executed": False, "reason": "E4A_SLIPPAGE_EXCEEDED"}
+
+        if config.MAX_ENTRY_PRICE_IMPACT_PCT is not None and price_impact_raw:
+            try:
+                impact_pct = abs(float(price_impact_raw))
+                if impact_pct > config.MAX_ENTRY_PRICE_IMPACT_PCT:
+                    ledger.release_buy_reservation(res.reservation_id)
+                    released = True
+                    return {"executed": False, "reason": "E4A_PRICE_IMPACT_EXCEEDED"}
+            except ValueError:
+                pass
 
         if mode == "paper":
             tx_sig = f"paper-BUY-{order.mint[:8]}-{uuid.uuid4().hex[:6]}"

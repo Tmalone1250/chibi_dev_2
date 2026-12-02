@@ -21,6 +21,8 @@ interface Props {
   decisions: WorkstationDecisionItem[];
   funnel?: DiscoveryFunnelStats | null;
   minConfidence?: number | null;
+  entryMode?: string | null;
+  minLiquidityUsd?: number | null;
   stale: boolean;
 }
 
@@ -92,7 +94,7 @@ function DecisionInspectorPanel({ inspector }: { inspector: DecisionInspectorDat
       data-testid="decision-inspector-panel"
       className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/90 p-3 font-mono text-[11px] text-slate-300 whitespace-normal"
     >
-      {/* Provenance & Final Execution Disposition */}
+      {/* Provenance, Local Opportunity Signal, & Final Execution Disposition */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${prov.cls}`}>
@@ -103,9 +105,22 @@ function DecisionInspectorPanel({ inspector }: { inspector: DecisionInspectorDat
               {inspector.modelId}
             </span>
           )}
-          {inspector.assessmentId && (
-            <span className="text-[10px] text-slate-500" title={inspector.assessmentId}>
-              ID: {inspector.assessmentId}
+          {inspector.assessedAt && (
+            <span className="text-[10px] text-slate-500">
+              Assessed: {formatShortTime(inspector.assessedAt)}
+            </span>
+          )}
+          {inspector.localOpportunitySignal && (
+            <span className="rounded border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] text-indigo-300">
+              Local Signal: {inspector.localOpportunitySignal.signal}
+              {inspector.localOpportunitySignal.score !== null
+                ? ` (${inspector.localOpportunitySignal.score.toFixed(0)}/100)`
+                : ""}
+            </span>
+          )}
+          {inspector.reassessmentReason && (
+            <span className="text-[10px] text-slate-500">
+              Trigger: {inspector.reassessmentReason}
             </span>
           )}
         </div>
@@ -243,7 +258,15 @@ function DecisionInspectorPanel({ inspector }: { inspector: DecisionInspectorDat
   );
 }
 
-export function CandidateAndDecisionsRow({ candidates, decisions, funnel, minConfidence, stale }: Props) {
+export function CandidateAndDecisionsRow({
+  candidates,
+  decisions,
+  funnel,
+  minConfidence,
+  entryMode,
+  minLiquidityUsd,
+  stale,
+}: Props) {
   const latestDecisionTs = decisions.length > 0 ? decisions[0].timestamp : null;
   const [expandedCandidateMint, setExpandedCandidateMint] = useState<string | null>(null);
   const [expandedDecisionId, setExpandedDecisionId] = useState<string | null>(null);
@@ -291,13 +314,23 @@ export function CandidateAndDecisionsRow({ candidates, decisions, funnel, minCon
         className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 lg:col-span-3"
       >
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
               Candidate Pipeline
             </h2>
+            {entryMode === "GEMINI_AUTONOMOUS_ENTRY" && (
+              <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                Gemini Autonomous
+              </span>
+            )}
             {minConfidence !== null && minConfidence !== undefined && (
               <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
                 Min Conf {Math.round(minConfidence * 100)}%
+              </span>
+            )}
+            {entryMode === "GEMINI_AUTONOMOUS_ENTRY" && minLiquidityUsd !== null && minLiquidityUsd !== undefined && (
+              <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                Min Liq {formatUsdCompact(minLiquidityUsd)}
               </span>
             )}
           </div>

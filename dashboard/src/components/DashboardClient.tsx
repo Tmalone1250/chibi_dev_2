@@ -129,6 +129,8 @@ export function DashboardClient() {
             decisions={vm.decisions}
             funnel={vm.discoveryFunnel}
             minConfidence={vm.aiDirectedMinConfidence}
+            entryMode={vm.entryMode}
+            minLiquidityUsd={vm.geminiAutonomousMinLiquidityUsd}
             stale={isStale}
           />
 

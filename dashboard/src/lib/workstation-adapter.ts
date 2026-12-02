@@ -32,6 +32,13 @@ export interface DecisionInspectorData {
   advisoryFlags: string[];
   executionAttempted: boolean;
   executionOutcome: string | null;
+  localOpportunitySignal: {
+    signal: string;
+    score: number | null;
+    buyRatio5m: number | null;
+    volAccelX: number | null;
+  } | null;
+  reassessmentReason: string | null;
 }
 
 export interface WorkstationPosition {
@@ -128,6 +135,9 @@ export interface WorkstationViewModel {
   focusState: string;
   huntingLane: string;
   enabledChartStrategies: string[];
+  entryMode: string;
+  geminiAutonomousEntryEnabled: boolean;
+  geminiAutonomousMinLiquidityUsd: number | null;
   aiDirectedEntryEnabled: boolean;
   aiDirectedMinConfidence: number | null;
   snapshotUpdatedAt: string;
@@ -217,6 +227,20 @@ function extractInspector(sc: Record<string, unknown> | null | undefined): Decis
     advisoryFlags,
     executionAttempted: Boolean(sc.execution_attempted),
     executionOutcome: typeof sc.execution_outcome === "string" ? sc.execution_outcome : null,
+    localOpportunitySignal: (() => {
+      const sig = asRecord(sc.local_opportunity_signal);
+      if (!sig) return null;
+      return {
+        signal: String(sig.signal ?? "UNKNOWN"),
+        score: isFiniteNum(sig.score) ? sig.score : null,
+        buyRatio5m: isFiniteNum(sig.buy_ratio_5m) ? sig.buy_ratio_5m : null,
+        volAccelX: isFiniteNum(sig.vol_accel_x) ? sig.vol_accel_x : null,
+      };
+    })(),
+    reassessmentReason:
+      typeof sc.reassessment_reason === "string" && sc.reassessment_reason
+        ? sc.reassessment_reason
+        : null,
   };
 }
 
@@ -456,6 +480,11 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
     enabledChartStrategies: Array.isArray(payload.enabled_chart_strategies)
       ? payload.enabled_chart_strategies
       : [],
+    entryMode: payload.entry_mode || (payload.gemini_autonomous_entry_enabled ? "GEMINI_AUTONOMOUS_ENTRY" : payload.ai_directed_entry_enabled ? "AI_DIRECTED_ENTRY" : "LEGACY_DETERMINISTIC"),
+    geminiAutonomousEntryEnabled: Boolean(payload.gemini_autonomous_entry_enabled),
+    geminiAutonomousMinLiquidityUsd: isFiniteNum(payload.gemini_autonomous_min_liquidity_usd)
+      ? payload.gemini_autonomous_min_liquidity_usd
+      : null,
     aiDirectedEntryEnabled: Boolean(payload.ai_directed_entry_enabled),
     aiDirectedMinConfidence: isFiniteNum(payload.ai_directed_min_confidence)
       ? payload.ai_directed_min_confidence

@@ -126,6 +126,8 @@ DECISION_LOG_COLUMNS: list[str] = [
     "eligibility_gates_json",
     "submitted_questions_json",
     "supplied_context_json",
+    "local_opportunity_signal_json",
+    "reassessment_reason",
 ]
 
 DISCOVERY_TELEMETRY_COLUMNS: list[str] = [
@@ -233,6 +235,12 @@ def render_decisions_csv(rows: list[dict[str, Any]]) -> str:
             "supplied_context_json": json.dumps(scores.get("supplied_context"), separators=(",", ":"))
             if scores.get("supplied_context") is not None
             else "",
+            "local_opportunity_signal_json": json.dumps(
+                scores.get("local_opportunity_signal"), separators=(",", ":")
+            )
+            if scores.get("local_opportunity_signal") is not None
+            else "",
+            "reassessment_reason": scores.get("reassessment_reason"),
         }
         writer.writerow(["" if flat.get(col) is None else flat.get(col) for col in DECISION_LOG_COLUMNS])
     return buf.getvalue()

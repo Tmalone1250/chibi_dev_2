@@ -1,4 +1,17 @@
-"""Gemini Decisions API (gemini-decision-1, v1beta) client + 30m narrative cache."""
+"""Gemini Decisions API (gemini-decision-1, v1beta) client + 30m narrative cache.
+
+Decision 1 Confidence Semantics (documented empirically from v1beta responses):
+- For every `choice` question (e.g. BUY / WATCH / REJECT), `gemini-decision-1`
+  returns a normalized posterior probability distribution `probabilities` summing
+  to 1.0 (`P(BUY) + P(WATCH) + P(REJECT) = 1.0`).
+- `choice` is `argmax(probabilities)`, and `confidence` is `max(probabilities)`
+  (`P(choice)`).
+- Requiring `action == "BUY"` with `confidence >= 0.65` therefore requires `BUY`
+  to hold at least 65% of the full 3-class probability mass (leaving <= 35%
+  combined for `WATCH` and `REJECT`).
+- CHIBI never inflates, rescales, or manipulates model probabilities and never
+  instructs the model to meet a trade quota.
+"""
 
 from __future__ import annotations
 
@@ -106,6 +119,108 @@ def classify_vamp_evidence(
     if is_copycat_vamp >= threshold:
         return "UNVERIFIED_SUSPICION", "NO_COMPARATIVE_EVIDENCE"
     return "CLEAR", "NO_COMPARATIVE_EVIDENCE"
+
+
+def compute_local_opportunity_signal(
+    candidate: CandidateToken,
+    *,
+    breakout_score: int = 0,
+    leg2_score: float = 0.0,
+) -> dict[str, Any]:
+    """Compute a purely local prioritization signal for candidate scheduling.
+
+    IMPORTANT: This is strictly a local ranking heuristic and NEVER produces or
+    impersonates a Gemini BUY/WATCH/REJECT decision.
+    """
+    total_5m = candidate.buys_5m + candidate.sells_5m
+    buy_ratio = (candidate.buys_5m / total_5m) if total_5m > 0 else 0.5
+    vol_accel = (candidate.volume_5m_usd * 12.0) / max(candidate.volume_1h_usd, 1.0)
+    vol_to_liq = candidate.volume_1h_usd / max(candidate.liquidity_usd, 1.0)
+
+    flow_pts = max(0.0, min(35.0, (buy_ratio - 0.35) / 0.35 * 35.0))
+    accel_pts = max(0.0, min(25.0, (vol_accel / 3.0) * 25.0))
+    price_pts = max(0.0, min(20.0, (candidate.price_change_5m_pct + 5.0) / 25.0 * 20.0))
+    struct_pts = max(0.0, min(20.0, (max(breakout_score, leg2_score) / 100.0) * 20.0))
+    score = round(min(100.0, flow_pts + accel_pts + price_pts + struct_pts), 1)
+
+    if score >= 68.0 and buy_ratio >= 0.55 and candidate.price_change_5m_pct > -5.0:
+        tier = "STRONG"
+    elif score >= 45.0:
+        tier = "MODERATE"
+    else:
+        tier = "WEAK"
+
+    return {
+        "signal": tier,
+        "score": score,
+        "buy_ratio_5m": round(buy_ratio, 3),
+        "vol_accel_x": round(vol_accel, 2),
+        "vol_to_liq_ratio": round(vol_to_liq, 2),
+        "is_model_decision": False,
+    }
+
+
+def needs_fresh_autonomous_reassessment(
+    cand: CandidateToken,
+    prev_scores: Optional[dict[str, Any]],
+    *,
+    now_ts: float,
+    config: AgentConfig,
+) -> tuple[bool, str]:
+    """Determine whether a candidate requires a fresh Gemini Decision 1 call.
+
+    Returns (needs_refresh, reason). Avoids redundant API calls when a recent
+    fresh `gemini_live` assessment is still within TTL and market conditions have
+    not materially changed.
+    """
+    if not prev_scores or prev_scores.get("assessment_source") != "gemini_live":
+        return True, "NO_PRIOR_FRESH_ASSESSMENT"
+    assessed_at_raw = prev_scores.get("assessed_at")
+    if not assessed_at_raw:
+        return True, "MISSING_ASSESSED_AT"
+    try:
+        assessed_dt = datetime.fromisoformat(str(assessed_at_raw))
+        if assessed_dt.tzinfo is None:
+            assessed_dt = assessed_dt.replace(tzinfo=timezone.utc)
+        age_sec = max(0.0, now_ts - assessed_dt.timestamp())
+    except Exception:
+        return True, "INVALID_ASSESSED_AT"
+
+    if age_sec > config.GEMINI_AUTONOMOUS_FRESH_TTL_SECONDS:
+        return True, f"FRESH_TTL_EXPIRED ({int(age_sec)}s>{int(config.GEMINI_AUTONOMOUS_FRESH_TTL_SECONDS)}s)"
+
+    prev_ctx = prev_scores.get("supplied_context") or {}
+    reasons: list[str] = []
+
+    prev_mc = float(prev_ctx.get("market_cap_usd") or 0.0)
+    if prev_mc > 0 and cand.market_cap_usd > 0:
+        mc_delta = abs((cand.market_cap_usd - prev_mc) / prev_mc) * 100.0
+        if mc_delta >= config.GEMINI_AUTONOMOUS_REASSESS_MC_DELTA_PCT:
+            reasons.append(f"mc_delta={mc_delta:.1f}%")
+
+    prev_liq = float(prev_ctx.get("liquidity_usd") or 0.0)
+    if prev_liq > 0 and cand.liquidity_usd > 0:
+        liq_delta = abs((cand.liquidity_usd - prev_liq) / prev_liq) * 100.0
+        if liq_delta >= config.GEMINI_AUTONOMOUS_REASSESS_LIQ_DELTA_PCT:
+            reasons.append(f"liq_delta={liq_delta:.1f}%")
+
+    prev_vol = float(prev_ctx.get("volume_1h_usd") or 0.0)
+    if prev_vol > 0 and cand.volume_1h_usd >= 0:
+        vol_delta = abs((cand.volume_1h_usd - prev_vol) / prev_vol) * 100.0
+        if vol_delta >= config.GEMINI_AUTONOMOUS_REASSESS_VOL_DELTA_PCT:
+            reasons.append(f"vol_1h_delta={vol_delta:.1f}%")
+
+    total_5m = cand.buys_5m + cand.sells_5m
+    cur_br = (cand.buys_5m / total_5m) if total_5m > 0 else 0.0
+    prev_br = prev_ctx.get("buy_ratio_5m")
+    if prev_br is not None and total_5m >= 4:
+        br_delta = abs(cur_br - float(prev_br))
+        if br_delta >= config.GEMINI_AUTONOMOUS_REASSESS_BUY_RATIO_DELTA:
+            reasons.append(f"buy_ratio_delta={br_delta:.2f}")
+
+    if reasons:
+        return True, f"MATERIAL_MARKET_CHANGE:{','.join(reasons)}"
+    return False, f"RECENT_FRESH_VALID ({int(age_sec)}s)"
 
 
 def compute_live_momentum_and_action(
@@ -517,6 +632,340 @@ class GeminiDecisionClient:
                     returned_scores=None,
                 )
 
+        return decisions
+
+    async def evaluate_autonomous_batch(
+        self,
+        candidates: list[CandidateToken],
+        *,
+        config: AgentConfig,
+        history_by_mint: Optional[dict[str, dict[str, Any]]] = None,
+        comparison_tokens_by_mint: Optional[dict[str, list[dict[str, Any]]]] = None,
+    ) -> dict[str, AlphaDecision]:
+        """Fresh Gemini Decision 1 evaluation for paper-only GEMINI_AUTONOMOUS_ENTRY.
+
+        Supplies rich, non-fabricated historical market context and clearly separates
+        opportunity assessment from downstream mandatory execution safety. Never
+        impersonates a Gemini decision using local calculations.
+        """
+        decisions: dict[str, AlphaDecision] = {}
+        if not candidates:
+            return decisions
+
+        hist_map = history_by_mint or {}
+        comp_map = comparison_tokens_by_mint or {}
+        vamp_mode = config.vampire_mode()
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        def _build_autonomous_context(cand: CandidateToken) -> tuple[dict[str, Any], str]:
+            h = hist_map.get(cand.mint) or {}
+            total_5m = cand.buys_5m + cand.sells_5m
+            total_1h = cand.buys_1h + cand.sells_1h
+            buy_ratio_5m = round((cand.buys_5m / total_5m), 4) if total_5m > 0 else None
+            buy_ratio_1h = round((cand.buys_1h / total_1h), 4) if total_1h > 0 else None
+            vol_accel = round((cand.volume_5m_usd * 12.0) / max(cand.volume_1h_usd, 1.0), 3)
+            vol_to_liq = round(cand.volume_1h_usd / max(cand.liquidity_usd, 1.0), 3)
+
+            entry_liq = float(h.get("entry_liquidity_usd") or 0.0)
+            liq_growth_pct = (
+                round(((cand.liquidity_usd - entry_liq) / entry_liq) * 100.0, 2)
+                if entry_liq > 0 and cand.liquidity_usd > 0
+                else None
+            )
+            peak_mc = float(h.get("peak_mc") or 0.0)
+            low_mc = float(h.get("low_mc") or 0.0)
+            mc_from_peak_pct = (
+                round(((cand.market_cap_usd - peak_mc) / peak_mc) * 100.0, 2)
+                if peak_mc > 0 and cand.market_cap_usd > 0
+                else None
+            )
+            mc_from_low_pct = (
+                round(((cand.market_cap_usd - low_mc) / low_mc) * 100.0, 2)
+                if low_mc > 0 and cand.market_cap_usd > 0
+                else None
+            )
+
+            # Deltas since previous fresh assessment (strictly omitted if unavailable)
+            prev_ctx = h.get("prev_supplied_context") or {}
+            prev_mc = float(prev_ctx.get("market_cap_usd") or 0.0)
+            prev_liq = float(prev_ctx.get("liquidity_usd") or 0.0)
+            prev_vol = float(prev_ctx.get("volume_1h_usd") or 0.0)
+            prev_br = prev_ctx.get("buy_ratio_5m")
+
+            mc_delta_prev = (
+                round(((cand.market_cap_usd - prev_mc) / prev_mc) * 100.0, 2)
+                if prev_mc > 0 and cand.market_cap_usd > 0
+                else None
+            )
+            liq_delta_prev = (
+                round(((cand.liquidity_usd - prev_liq) / prev_liq) * 100.0, 2)
+                if prev_liq > 0 and cand.liquidity_usd > 0
+                else None
+            )
+            vol_delta_prev = (
+                round(((cand.volume_1h_usd - prev_vol) / prev_vol) * 100.0, 2)
+                if prev_vol > 0 and cand.volume_1h_usd >= 0
+                else None
+            )
+            br_delta_prev = (
+                round(buy_ratio_5m - float(prev_br), 3)
+                if buy_ratio_5m is not None and prev_br is not None
+                else None
+            )
+
+            comp_tokens = list(comp_map.get(cand.mint) or [])
+            ctx: dict[str, Any] = {
+                "symbol": cand.symbol,
+                "name": cand.name,
+                "mint": cand.mint,
+                "pair_address": cand.pair_address,
+                "dex_id": cand.dex_id,
+                "market_cap_usd": round(cand.market_cap_usd, 2),
+                "liquidity_usd": round(cand.liquidity_usd, 2),
+                "entry_liquidity_usd": round(entry_liq, 2) if entry_liq > 0 else None,
+                "liquidity_change_since_discovery_pct": liq_growth_pct,
+                "volume_5m_usd": round(cand.volume_5m_usd, 2),
+                "volume_1h_usd": round(cand.volume_1h_usd, 2),
+                "vol_accel_x": vol_accel,
+                "vol_to_liq_ratio": vol_to_liq,
+                "buys_5m": cand.buys_5m,
+                "sells_5m": cand.sells_5m,
+                "txns_5m": total_5m,
+                "buy_ratio_5m": buy_ratio_5m,
+                "buys_1h": cand.buys_1h,
+                "sells_1h": cand.sells_1h,
+                "txns_1h": total_1h,
+                "buy_ratio_1h": buy_ratio_1h,
+                "price_change_5m_pct": round(cand.price_change_5m_pct, 2),
+                "price_change_1h_pct": round(cand.price_change_1h_pct, 2),
+                "peak_mc_observed_usd": round(peak_mc, 2) if peak_mc > 0 else None,
+                "low_mc_observed_usd": round(low_mc, 2) if low_mc > 0 else None,
+                "mc_from_peak_pct": mc_from_peak_pct,
+                "mc_from_low_pct": mc_from_low_pct,
+                "pool_age_seconds": round(cand.pair_age_seconds, 1) if cand.pair_age_seconds > 0 else None,
+                "discovery_soak_seconds": round(float(h.get("soak_seconds") or 0.0), 1),
+                "dist_from_1h_high_pct": h.get("dist_from_1h_high_pct"),
+                "rsi_5m": h.get("rsi_5m"),
+                "breakout_score": h.get("breakout_score"),
+                "breakout_state": h.get("breakout_state"),
+                "leg2_score": h.get("leg2_score"),
+                "discovery_source": cand.discovery_source,
+                "seconds_since_prev_assessment": h.get("seconds_since_prev_assessment"),
+                "mc_delta_since_prev_pct": mc_delta_prev,
+                "liq_delta_since_prev_pct": liq_delta_prev,
+                "vol_1h_delta_since_prev_pct": vol_delta_prev,
+                "buy_ratio_delta_since_prev": br_delta_prev,
+                "comparative_tokens_count": len(comp_tokens),
+            }
+
+            parts = [
+                f"name={cand.name} mint={cand.mint} dex={cand.dex_id or 'unknown'} src={cand.discovery_source}",
+                f"mc=${cand.market_cap_usd:,.0f} liq=${cand.liquidity_usd:,.0f}",
+                f"vol_5m=${cand.volume_5m_usd:,.0f} vol_1h=${cand.volume_1h_usd:,.0f} accel={vol_accel:.2f}x vol/liq={vol_to_liq:.2f}",
+                f"5m_flow={cand.buys_5m}B/{cand.sells_5m}S"
+                + (f"(br={buy_ratio_5m:.2f})" if buy_ratio_5m is not None else "")
+                + f" 1h_txns={total_1h}"
+                + (f"(br={buy_ratio_1h:.2f})" if buy_ratio_1h is not None else ""),
+                f"price_chg: 5m={cand.price_change_5m_pct:+.1f}% 1h={cand.price_change_1h_pct:+.1f}%",
+            ]
+            if liq_growth_pct is not None:
+                parts.append(f"liq_vs_disc={liq_growth_pct:+.1f}%")
+            if mc_from_low_pct is not None and mc_from_peak_pct is not None:
+                parts.append(f"mc_prog: from_low={mc_from_low_pct:+.1f}% from_peak={mc_from_peak_pct:+.1f}%")
+            if cand.pair_age_seconds > 0:
+                parts.append(f"pool_age={cand.pair_age_seconds / 60.0:.1f}m")
+            parts.append(f"tracked={float(h.get('soak_seconds') or 0.0) / 60.0:.1f}m")
+            if h.get("dist_from_1h_high_pct") is not None:
+                parts.append(f"dist_1h_high={float(h['dist_from_1h_high_pct']):.1f}%")
+            if h.get("rsi_5m") is not None:
+                parts.append(f"rsi5m={float(h['rsi_5m']):.1f}")
+            if h.get("breakout_score") is not None:
+                parts.append(f"breakout={h['breakout_score']}/100({h.get('breakout_state') or 'N/A'})")
+            if h.get("seconds_since_prev_assessment") is not None:
+                deltas = []
+                if mc_delta_prev is not None:
+                    deltas.append(f"mc={mc_delta_prev:+.1f}%")
+                if liq_delta_prev is not None:
+                    deltas.append(f"liq={liq_delta_prev:+.1f}%")
+                if vol_delta_prev is not None:
+                    deltas.append(f"vol1h={vol_delta_prev:+.1f}%")
+                if br_delta_prev is not None:
+                    deltas.append(f"br5m={br_delta_prev:+.2f}")
+                if deltas:
+                    parts.append(f"since_prev({int(h['seconds_since_prev_assessment'])}s): {' '.join(deltas)}")
+            return ctx, " | ".join(parts)
+
+        if not self.api_key or self.api_key == "your_gemini_api_key_here":
+            for cand in candidates:
+                ctx, _ = _build_autonomous_context(cand)
+                msg = "Deterministic fallback (GEMINI_API_KEY unset; autonomous entry requires fresh Gemini)"
+                decisions[cand.mint] = AlphaDecision(
+                    mint=cand.mint,
+                    symbol=cand.symbol,
+                    action="WATCH",
+                    action_confidence=0.0,
+                    rationale=msg,
+                    local_rationale_summary=msg,
+                    from_narrative_cache=False,
+                    assessment_source="deterministic_fallback",
+                    model_id="deterministic_fallback",
+                    assessment_id=f"fb-{uuid.uuid4().hex[:10]}",
+                    assessed_at=now_iso,
+                    supplied_context=ctx,
+                    returned_scores=None,
+                )
+            return decisions
+
+        lines = [
+            "CONTEXT: CHIBI is a short-duration Solana momentum trading agent operating in PAPER MODE.",
+            "ROLE: You are the primary discretionary entry analyst. Assess ONLY the short-duration momentum trading opportunity based on the observed market data below.",
+            "SAFETY SEPARATION: Mandatory token safety (RugCheck/Shield), pool identity, minimum liquidity, executable quotes, slippage/price impact, capital limits, and position stops are enforced independently by the execution engine.",
+            "DECISION RULES: Evaluate each candidate objectively on its own merits. Do NOT force trades or optimize for a quota; choose BUY only when observed momentum, buyer participation, liquidity progression, and market structure support an asymmetric short-duration long entry right now.",
+        ]
+        questions: dict[str, dict[str, Any]] = {}
+        per_token_questions: dict[str, dict[str, Any]] = {}
+        per_token_context: dict[str, dict[str, Any]] = {}
+
+        for idx, cand in enumerate(candidates):
+            tag = f"TOKEN_{idx} ({cand.symbol})"
+            prefix = f"t{idx}"
+            ctx, summary_line = _build_autonomous_context(cand)
+            prompt_line = f"[{tag}] {summary_line}"
+            ctx["prompt_line"] = prompt_line
+            lines.append(prompt_line)
+            per_token_context[cand.mint] = ctx
+
+            q_token: dict[str, dict[str, Any]] = {
+                "narrative_strength": {
+                    "type": "score",
+                    "instructions": f"Contextual diagnostic: rate the meme/narrative appeal of {tag} from 0 to 5.",
+                    "criteria": NARRATIVE_RUBRIC,
+                },
+                "momentum_quality": {
+                    "type": "score",
+                    "instructions": f"Contextual diagnostic: rate the short-duration momentum quality of {tag} from 0 to 5.",
+                    "criteria": MOMENTUM_RUBRIC,
+                },
+                "action": {
+                    "type": "choice",
+                    "instructions": (
+                        f"Select the short-duration paper momentum trading action for {tag}. "
+                        "Mandatory execution safety is handled separately."
+                    ),
+                    "criteria": {
+                        "BUY": "Actionable short-duration momentum entry now: constructive buyer flow, active participation, and favorable risk/reward structure for a paper long.",
+                        "WATCH": "Incomplete or ambiguous setup: keep observing for stronger confirmation, clearer momentum follow-through, or better structure before entering.",
+                        "REJECT": "Unfavorable setup: deteriorating liquidity, heavy sell dominance, stalled/exhausted tape, or poor short-duration risk/reward.",
+                    },
+                },
+            }
+            if vamp_mode != "DISABLED":
+                q_token["is_copycat_vamp"] = {
+                    "type": "noul",
+                    "instructions": (
+                        f"Contextual advisory: does {tag} appear to be a low-effort derivative copycat? "
+                        "Treat strictly as secondary context."
+                    ),
+                }
+            per_token_questions[cand.mint] = q_token
+            for q_name, q_body in q_token.items():
+                questions[f"{prefix}_{q_name}"] = q_body
+
+        try:
+            logger.info(
+                "[Gemini Autonomous] Calling %s for %d candidate(s): %s",
+                self.model,
+                len(candidates),
+                ", ".join(c.symbol for c in candidates),
+            )
+            resp = await self._get_client().aio.decisions.create(
+                model=self.model,
+                input="\n".join(lines),
+                questions=questions,
+            )
+            answers = normalize_decision_answers(resp)
+            resp_iso = datetime.now(timezone.utc).isoformat()
+            for idx, cand in enumerate(candidates):
+                prefix = f"t{idx}"
+                narr_ans = answers.get(f"{prefix}_narrative_strength") or {}
+                mom_ans = answers.get(f"{prefix}_momentum_quality") or {}
+                vamp_ans = answers.get(f"{prefix}_is_copycat_vamp") or {}
+                act_entry = answers.get(f"{prefix}_action") or {}
+
+                narr = float(narr_ans.get("score", 0.0))
+                mom = float(mom_ans.get("score", 0.0))
+                vamp = 0.0 if vamp_mode == "DISABLED" else float(vamp_ans.get("noul", 0.5))
+                act_raw = str(act_entry.get("choice", "WATCH")).upper()
+                action = act_raw if act_raw in ("BUY", "WATCH", "REJECT") else "WATCH"
+                # Preserve exact Decision 1 probability mass without rescaling or inflation
+                conf = float(act_entry.get("confidence", 0.0))
+                if conf <= 0.0 and isinstance(act_entry.get("probabilities"), dict):
+                    conf = float(act_entry["probabilities"].get(action, 0.0))
+
+                returned_scores: dict[str, Any] = {
+                    "narrative_strength": narr_ans or {"score": narr},
+                    "momentum_quality": mom_ans or {"score": mom},
+                    "action": act_entry or {"choice": action, "confidence": conf},
+                }
+                if vamp_mode != "DISABLED":
+                    returned_scores["is_copycat_vamp"] = vamp_ans or {"noul": vamp}
+
+                comp_tokens = list(comp_map.get(cand.mint) or [])
+                vamp_cls, vamp_ev = classify_vamp_evidence(
+                    vamp,
+                    vamp_mode=vamp_mode,
+                    comparison_tokens=comp_tokens,
+                    config=config,
+                )
+                assess_id = f"gaut-{uuid.uuid4().hex[:12]}"
+                local_summary = (
+                    f"Fresh {self.model} (Autonomous): {action} ({conf:.0%}) "
+                    f"ctx[N={narr:.1f} M={mom:.1f} V={vamp:.2f}]"
+                )
+                decisions[cand.mint] = AlphaDecision(
+                    mint=cand.mint,
+                    symbol=cand.symbol,
+                    narrative_strength=narr,
+                    momentum_quality=mom,
+                    is_copycat_vamp=vamp,
+                    action=action,  # type: ignore[arg-type]
+                    action_confidence=conf,
+                    rationale=local_summary,
+                    local_rationale_summary=local_summary,
+                    from_narrative_cache=False,
+                    assessment_source="gemini_live",
+                    model_id=self.model,
+                    cache_age_seconds=None,
+                    assessment_id=assess_id,
+                    assessed_at=resp_iso,
+                    submitted_questions=per_token_questions.get(cand.mint),
+                    supplied_context=per_token_context.get(cand.mint),
+                    returned_scores=returned_scores,
+                    vamp_mode=vamp_mode,  # type: ignore[arg-type]
+                    vamp_classification=vamp_cls,
+                    vamp_evidence_status=vamp_ev,
+                    vamp_comparison_tokens=comp_tokens,
+                )
+        except Exception as exc:
+            logger.warning("Gemini Autonomous Decisions batch call failed: %s", exc)
+            err_iso = datetime.now(timezone.utc).isoformat()
+            for cand in candidates:
+                err_msg = f"Decision API error: {exc}"
+                decisions[cand.mint] = AlphaDecision(
+                    mint=cand.mint,
+                    symbol=cand.symbol,
+                    action="WATCH",
+                    rationale=err_msg,
+                    local_rationale_summary=err_msg,
+                    from_narrative_cache=False,
+                    assessment_source="decision_api_error",
+                    model_id=self.model,
+                    assessment_id=f"err-{uuid.uuid4().hex[:10]}",
+                    assessed_at=err_iso,
+                    submitted_questions=per_token_questions.get(cand.mint),
+                    supplied_context=per_token_context.get(cand.mint),
+                    returned_scores=None,
+                )
         return decisions
 
     async def evaluate_leg2_reentry(

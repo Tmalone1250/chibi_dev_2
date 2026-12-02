@@ -280,8 +280,17 @@ def build_telemetry_router(
             "pending_orders_count": pending_orders_count,
             "pending_proposals_count": pending_proposals_count,
             "enabled_chart_strategies": sorted(cfg.enabled_chart_strategies()),
+            "entry_mode": cfg.active_entry_mode(),
+            "gemini_autonomous_entry_enabled": cfg.is_gemini_autonomous_active(),
+            "gemini_autonomous_min_confidence": cfg.GEMINI_AUTONOMOUS_MIN_CONFIDENCE,
+            "gemini_autonomous_min_liquidity_usd": cfg.gemini_autonomous_min_liquidity_usd(),
+            "gemini_autonomous_fresh_ttl_seconds": cfg.GEMINI_AUTONOMOUS_FRESH_TTL_SECONDS,
             "ai_directed_entry_enabled": cfg.is_ai_directed_active(),
-            "ai_directed_min_confidence": cfg.AI_DIRECTED_MIN_CONFIDENCE,
+            "ai_directed_min_confidence": (
+                cfg.GEMINI_AUTONOMOUS_MIN_CONFIDENCE
+                if cfg.is_gemini_autonomous_active()
+                else cfg.AI_DIRECTED_MIN_CONFIDENCE
+            ),
             "ai_directed_min_mc_usd": cfg.ai_directed_mc_bounds()[0],
             "ai_directed_max_mc_usd": cfg.ai_directed_mc_bounds()[1],
             "ai_directed_volume_mode": cfg.ai_directed_volume_mode(),

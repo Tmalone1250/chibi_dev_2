@@ -69,6 +69,12 @@ def _flatten_decision_row(row: dict[str, Any]) -> dict[str, Any]:
         "supplied_context_json": json.dumps(scores.get("supplied_context"), separators=(",", ":"))
         if scores.get("supplied_context") is not None
         else "",
+        "local_opportunity_signal_json": json.dumps(
+            scores.get("local_opportunity_signal"), separators=(",", ":")
+        )
+        if scores.get("local_opportunity_signal") is not None
+        else "",
+        "reassessment_reason": scores.get("reassessment_reason"),
     }
 
 
