@@ -1,18 +1,32 @@
 {
-  "generated_at_utc": "2026-12-02T20:38:15.447803+00:00",
+  "generated_at_utc": "2026-12-02T21:09:07.458070+00:00",
   "table_counts": {
-    "ai_assessments": 8125,
-    "decision_events": 17711,
-    "discovery_events": 94571,
-    "agent_actions": 40229,
+    "ai_assessments": 8317,
+    "decision_events": 18088,
+    "discovery_events": 96760,
+    "agent_actions": 40676,
     "closed_trades": 29,
     "monitor_ticks": 72,
-    "archival_runs": 32,
+    "archival_runs": 34,
     "archival_failures": 1,
     "coverage_gaps": 0,
     "record_conflicts": 19610
   },
   "recent_runs": [
+    {
+      "run_id": "run:2026-12-02T21:08:34.576339+00:00:9ad20dac",
+      "started_at": "2026-12-02T21:08:34.576339+00:00",
+      "finished_at": "2026-12-02T21:09:03.161985+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-02T20:53:17.838410+00:00:92916921",
+      "started_at": "2026-12-02T20:53:17.838410+00:00",
+      "finished_at": "2026-12-02T20:53:52.502217+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
     {
       "run_id": "run:2026-12-02T20:37:47.762915+00:00:6259d8cd",
       "started_at": "2026-12-02T20:37:47.762915+00:00",
@@ -66,20 +80,6 @@
       "run_id": "run:2026-12-02T18:49:26.224614+00:00:70769a25",
       "started_at": "2026-12-02T18:49:26.224614+00:00",
       "finished_at": "2026-12-02T18:49:53.085248+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-02T18:33:54.549423+00:00:8342c39e",
-      "started_at": "2026-12-02T18:33:54.549423+00:00",
-      "finished_at": "2026-12-02T18:34:12.110639+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-02T18:18:20.589025+00:00:c5dd34a7",
-      "started_at": "2026-12-02T18:18:20.589025+00:00",
-      "finished_at": "2026-12-02T18:18:32.916844+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     }
