@@ -18,6 +18,7 @@ interface Props {
   candidates: WorkstationCandidate[];
   decisions: WorkstationDecisionItem[];
   funnel?: DiscoveryFunnelStats | null;
+  minConfidence?: number | null;
   stale: boolean;
 }
 
@@ -28,7 +29,7 @@ const STATUS_STYLE: Record<string, string> = {
   BLOCKED: "border-rose-500/40 bg-rose-500/15 text-rose-300",
 };
 
-export function CandidateAndDecisionsRow({ candidates, decisions, funnel, stale }: Props) {
+export function CandidateAndDecisionsRow({ candidates, decisions, funnel, minConfidence, stale }: Props) {
   const latestDecisionTs = decisions.length > 0 ? decisions[0].timestamp : null;
 
   return (
@@ -74,9 +75,16 @@ export function CandidateAndDecisionsRow({ candidates, decisions, funnel, stale 
         className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 lg:col-span-3"
       >
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            Candidate Pipeline
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              Candidate Pipeline
+            </h2>
+            {minConfidence !== null && minConfidence !== undefined && (
+              <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                Min Conf {Math.round(minConfidence * 100)}%
+              </span>
+            )}
+          </div>
           <span className="font-mono text-[11px] text-slate-400">
             {candidates.length} tracked
           </span>

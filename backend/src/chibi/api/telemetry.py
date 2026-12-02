@@ -281,6 +281,8 @@ def build_telemetry_router(
             "pending_proposals_count": pending_proposals_count,
             "enabled_chart_strategies": sorted(cfg.enabled_chart_strategies()),
             "ai_directed_entry_enabled": cfg.is_ai_directed_active(),
+            "ai_directed_min_confidence": cfg.AI_DIRECTED_MIN_CONFIDENCE,
+            "ai_directed_volume_mode": cfg.ai_directed_volume_mode(),
             "active_mint": primary_pos.get("mint") if primary_pos else None,
             "active_symbol": primary_pos.get("symbol") if primary_pos else None,
             "active_position": st.get("active_position"),

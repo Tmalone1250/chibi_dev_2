@@ -209,6 +209,22 @@ def render_discovery_csv(rows: list[dict[str, Any]]) -> str:
     return buf.getvalue()
 
 
+def classify_confidence_band(confidence: Optional[float]) -> Optional[str]:
+    """Bucket entry recommendation confidence into standard analysis bands."""
+    if confidence is None:
+        return None
+    pct = float(confidence) * 100.0
+    if pct >= 90.0:
+        return "90-100%"
+    if pct >= 80.0:
+        return "80-89%"
+    if pct >= 70.0:
+        return "70-79%"
+    if pct >= 65.0:
+        return "65-69%"
+    return "<65%"
+
+
 def _now_dt(now: Optional[datetime] = None) -> datetime:
     return now or datetime.now(timezone.utc)
 
@@ -221,6 +237,8 @@ class RepositoriesMixin:
 
     # --- Trades & Lifecycle Reconstruction ---
     def _insert_trade_locked(self, row: dict[str, Any]) -> None:
+        e_conf = row.get("entry_confidence")
+        band = row.get("confidence_band") or classify_confidence_band(e_conf)
         self._conn.execute(
             """
             INSERT INTO trades (
@@ -228,8 +246,9 @@ class RepositoriesMixin:
                 sol_value, pnl_sol, pnl_pct, reason, tx_signature, rationale,
                 strategy, triggering_wallets_json, opened_at,
                 jupiter_price_impact_raw, pair_address, dex_id, tx_fee_sol, fee_status,
-                entry_origin, exit_origin
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                entry_origin, exit_origin,
+                entry_confidence, entry_assessment_source, entry_assessed_at, confidence_band
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 row.get("timestamp") or _now_dt().isoformat(),
@@ -255,6 +274,10 @@ class RepositoriesMixin:
                 row.get("fee_status", "UNKNOWN"),
                 str(row.get("entry_origin") or "AI").upper(),
                 str(row.get("exit_origin") or "AI").upper(),
+                float(e_conf) if e_conf is not None else None,
+                row.get("entry_assessment_source"),
+                row.get("entry_assessed_at"),
+                band,
             ],
         )
 
@@ -270,7 +293,8 @@ class RepositoriesMixin:
                        sol_value, pnl_sol, pnl_pct, reason, tx_signature, rationale,
                        strategy, triggering_wallets_json, opened_at,
                        jupiter_price_impact_raw, pair_address, dex_id, tx_fee_sol, fee_status,
-                       entry_origin, exit_origin
+                       entry_origin, exit_origin,
+                       entry_confidence, entry_assessment_source, entry_assessed_at, confidence_band
                 FROM trades
                 ORDER BY id ASC
                 """
@@ -307,6 +331,10 @@ class RepositoriesMixin:
                 "fee_status": r[21] or "UNKNOWN",
                 "entry_origin": (r[22] or "AI").upper(),
                 "exit_origin": (r[23] or "AI").upper(),
+                "entry_confidence": float(r[24]) if r[24] is not None else None,
+                "entry_assessment_source": r[25],
+                "entry_assessed_at": r[26],
+                "confidence_band": r[27],
             }
             key = (item["mint"], item["opened_at"])
             side = item["side"].upper()
@@ -403,6 +431,11 @@ class RepositoriesMixin:
                         "cooldown_overridden": cooldown_overridden,
                         "cooldown_override_reason": cooldown_override_reason,
                         "low_volume_advisory": low_volume_advisory,
+                        "entry_confidence": (buy_row or {}).get("entry_confidence"),
+                        "entry_assessment_source": (buy_row or {}).get("entry_assessment_source"),
+                        "entry_assessed_at": (buy_row or {}).get("entry_assessed_at"),
+                        "confidence_band": (buy_row or {}).get("confidence_band")
+                        or classify_confidence_band((buy_row or {}).get("entry_confidence")),
                         "partial_exit_legs": [
                             {
                                 "timestamp": p["timestamp"],

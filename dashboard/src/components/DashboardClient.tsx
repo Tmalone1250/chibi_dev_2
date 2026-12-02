@@ -128,6 +128,7 @@ export function DashboardClient() {
             candidates={vm.candidates}
             decisions={vm.decisions}
             funnel={vm.discoveryFunnel}
+            minConfidence={vm.aiDirectedMinConfidence}
             stale={isStale}
           />
 

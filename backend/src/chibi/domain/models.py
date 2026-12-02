@@ -141,6 +141,8 @@ class PendingOrder(BaseModel):
     reason: str = ""
     rationale: str = ""
     entry_confidence: Optional[float] = None
+    entry_assessment_source: Optional[str] = None
+    entry_assessed_at: Optional[str] = None
     entry_origin: Literal["AI", "MANUAL"] = "AI"
     exit_origin: Literal["AI", "MANUAL", "PROTECTIVE"] = "AI"
     management_ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"] = "AI_MANAGED"
@@ -207,6 +209,9 @@ class ActivePosition(BaseModel):
     ownership_version: int = 1
     entry_rationale: str = ""
     entry_confidence: Optional[float] = None
+    entry_assessment_source: Optional[str] = None
+    entry_assessed_at: Optional[str] = None
+    confidence_band: Optional[str] = None
     pending_exit_reason: Optional[str] = None
     last_ai_assessment: Optional[dict[str, Any]] = None
     entry_liquidity_usd: float = 0.0

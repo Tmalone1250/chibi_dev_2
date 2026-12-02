@@ -17,6 +17,7 @@ from chibi.domain.models import ActivePosition, FocusState, PendingOrder
 from chibi.domain.pool_identity import WSOL_MINT, is_valid_pool_address, resolve_pool_identity_status
 from chibi.storage.database import AgentDatabase, utc_now
 from chibi.storage.ledger import StateLedger
+from chibi.storage.repositories import classify_confidence_band
 from chibi.strategies.chart_exits import active_cost_basis_sol
 from chibi.strategies.safety_gate import SafetyGate
 
@@ -295,6 +296,9 @@ async def _execute_buy(
             ownership_version=0,
             entry_rationale=order.rationale,
             entry_confidence=order.entry_confidence,
+            entry_assessment_source=order.entry_assessment_source or ("manual_operator" if order.entry_origin == "MANUAL" else None),
+            entry_assessed_at=order.entry_assessed_at or now_iso,
+            confidence_band=classify_confidence_band(order.entry_confidence),
             entry_liquidity_usd=order.entry_liquidity_usd,
             reentry_count=1 if order.is_reentry_same_mint else 0,
         )
@@ -341,6 +345,10 @@ async def _execute_buy(
                 "fee_status": fee_status,
                 "entry_origin": order.entry_origin,
                 "exit_origin": order.entry_origin,
+                "entry_confidence": order.entry_confidence,
+                "entry_assessment_source": pos.entry_assessment_source,
+                "entry_assessed_at": pos.entry_assessed_at,
+                "confidence_band": pos.confidence_band,
             },
             now=now_dt,
         )

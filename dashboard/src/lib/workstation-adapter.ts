@@ -105,6 +105,7 @@ export interface WorkstationViewModel {
   huntingLane: string;
   enabledChartStrategies: string[];
   aiDirectedEntryEnabled: boolean;
+  aiDirectedMinConfidence: number | null;
   snapshotUpdatedAt: string;
   cashSol: number;
   exposureSol: number | null;
@@ -371,6 +372,9 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
       ? payload.enabled_chart_strategies
       : [],
     aiDirectedEntryEnabled: Boolean(payload.ai_directed_entry_enabled),
+    aiDirectedMinConfidence: isFiniteNum(payload.ai_directed_min_confidence)
+      ? payload.ai_directed_min_confidence
+      : null,
     snapshotUpdatedAt: payload.updated_at,
     cashSol,
     exposureSol,

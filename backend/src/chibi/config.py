@@ -134,7 +134,7 @@ class AgentConfig(BaseSettings):
 
     # --- Paper-Only AI_DIRECTED_ENTRY & Autonomous Position Manager ---
     AI_DIRECTED_ENTRY_ENABLED: bool = False
-    AI_DIRECTED_MIN_CONFIDENCE: float = 0.70
+    AI_DIRECTED_MIN_CONFIDENCE: float = 0.65
     AI_DIRECTED_MIN_NARRATIVE_SCORE: float = 2.0
     AI_DIRECTED_MIN_MOMENTUM_SCORE: float = 2.5
     AI_DIRECTED_MAX_VAMP_SCORE: float = 0.55

@@ -117,6 +117,10 @@ class AgentDatabase(RepositoriesMixin):
             )
             c.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_origin VARCHAR DEFAULT 'AI'")
             c.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_origin VARCHAR DEFAULT 'AI'")
+            c.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_confidence DOUBLE")
+            c.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_assessment_source VARCHAR")
+            c.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_assessed_at VARCHAR")
+            c.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS confidence_band VARCHAR")
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS cooldowns (

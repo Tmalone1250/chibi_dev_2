@@ -421,6 +421,8 @@ export interface TelemetryPayload {
   pending_proposals_count?: number;
   enabled_chart_strategies?: string[];
   ai_directed_entry_enabled?: boolean;
+  ai_directed_min_confidence?: number;
+  ai_directed_volume_mode?: "ENFORCED" | "ADVISORY" | "DISABLED" | string;
   active_mint: string | null;
   active_symbol: string | null;
   chart_positions: LiveJupiterPnl[];

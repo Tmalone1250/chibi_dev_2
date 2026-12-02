@@ -307,3 +307,76 @@ async def test_low_volume_advisory_trade_attribution_recorded_in_lifecycle(tmp_p
     assert len(closed) == 1
     assert closed[0]["low_volume_advisory"] is True
     db.close()
+
+
+def test_confidence_threshold_065_and_confidence_bands(tmp_path: Path) -> None:
+    from chibi.storage.repositories import classify_confidence_band
+
+    assert classify_confidence_band(0.64) == "<65%"
+    assert classify_confidence_band(0.65) == "65-69%"
+    assert classify_confidence_band(0.69) == "65-69%"
+    assert classify_confidence_band(0.70) == "70-79%"
+    assert classify_confidence_band(0.85) == "80-89%"
+    assert classify_confidence_band(0.92) == "90-100%"
+
+    cfg = _ai_cfg(AI_DIRECTED_MIN_CONFIDENCE=0.65)
+    cand = _cand()
+    dec_65 = AlphaDecision(
+        mint=MINT, symbol="OFFCUT", narrative_strength=2.5, momentum_quality=3.0,
+        is_copycat_vamp=0.20, action="BUY", action_confidence=0.67,
+    )
+    ok_67, _ = evaluate_ai_directed_gates(cand, dec_65, soak_seconds=45.0, safety_passed=True, config=cfg)
+    assert ok_67 is True
+
+    dec_64 = dec_65.model_copy(update={"action_confidence": 0.64})
+    ok_64, r_64 = evaluate_ai_directed_gates(cand, dec_64, soak_seconds=45.0, safety_passed=True, config=cfg)
+    assert ok_64 is False and r_64.startswith("LOW_CONFIDENCE")
+
+    # Trade provenance records entry_confidence, source, assessed_at, and confidence_band
+    db = AgentDatabase(db_path=str(tmp_path / "conf_band.duckdb"), starting_sol=0.7)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    db.record_trade(
+        {
+            "timestamp": now_iso,
+            "mode": "paper",
+            "side": "BUY",
+            "mint": MINT,
+            "symbol": "OFFCUT",
+            "in_amount": 500_000_000,
+            "out_amount": 10_000_000,
+            "sol_value": 0.5,
+            "reason": "AI_DIRECTED_ENTRY",
+            "strategy": "AI_DIRECTED_ENTRY",
+            "opened_at": now_iso,
+            "tx_fee_sol": 0.0005,
+            "fee_status": "PAPER_ASSUMED",
+            "entry_confidence": 0.67,
+            "entry_assessment_source": "gemini_live",
+            "entry_assessed_at": now_iso,
+        }
+    )
+    db.record_trade(
+        {
+            "timestamp": now_iso,
+            "mode": "paper",
+            "side": "SELL",
+            "mint": MINT,
+            "symbol": "OFFCUT",
+            "in_amount": 10_000_000,
+            "out_amount": 550_000_000,
+            "sol_value": 0.55,
+            "pnl_sol": 0.0495,
+            "pnl_pct": 9.9,
+            "reason": "AI_POSITION_EXIT",
+            "strategy": "AI_DIRECTED_ENTRY",
+            "opened_at": now_iso,
+            "tx_fee_sol": 0.0005,
+            "fee_status": "PAPER_ASSUMED",
+        }
+    )
+    closed = db.get_recent_closed_trades(limit=5)
+    assert closed[0]["entry_confidence"] == 0.67
+    assert closed[0]["entry_assessment_source"] == "gemini_live"
+    assert closed[0]["entry_assessed_at"] == now_iso
+    assert closed[0]["confidence_band"] == "65-69%"
+    db.close()

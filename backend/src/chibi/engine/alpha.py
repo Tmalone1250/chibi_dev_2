@@ -560,6 +560,12 @@ async def run_alpha_node(
         reason=winner_strat if winner_strat == "AI_DIRECTED_ENTRY" else f"ALPHA_{winner_strat}",
         rationale=winner_dec.rationale,
         entry_confidence=winner_dec.action_confidence,
+        entry_assessment_source=(
+            "narrative_cache"
+            if winner_dec.from_narrative_cache
+            else ("deterministic_fallback" if str(winner_dec.assessment_id or "").startswith("fb-") else "gemini_live")
+        ),
+        entry_assessed_at=winner_dec.assessed_at or now_dt.isoformat(),
         entry_origin="AI",
         management_ownership="AI_MANAGED",
         entry_price_usd=winner_cand.price_usd if winner_cand.price_usd > 0 else None,
