@@ -457,8 +457,15 @@ class StateLedger:
         lane: Literal["chart_slot", "whale_slot"],
         positions: list[dict[str, Any]],
         focus_state: Optional[str] = None,
+        monitored_keys: Optional[set[tuple[str, str]]] = None,
     ) -> dict[str, Any]:
-        """Update only a lane's positions monotonically without touching SOL/PnL."""
+        """Update only a lane's positions monotonically without touching SOL/PnL.
+
+        When ``monitored_keys`` is provided (from an async monitor pass), positions
+        that were concurrently closed (absent from ``existing_list``) are not
+        resurrected, and positions concurrently opened (not in ``monitored_keys``)
+        are preserved.
+        """
         with self._db._lock:
             st = self._db.get_state()
             existing_list = st["chart_positions"] if lane == "chart_slot" else st["whale_positions"]
@@ -468,11 +475,28 @@ class StateLedger:
                     (e for e in existing_list if _pos_identity_match(e, pos.get("mint", ""), pos.get("opened_at"))),
                     None,
                 )
+                if monitored_keys is not None and ex is None:
+                    # Position was closed concurrently while monitor awaited I/O; do not resurrect it.
+                    continue
                 merged_list.append(_merge_monotonic_position(ex, pos))
+
+            if monitored_keys is not None:
+                for ex in existing_list:
+                    ex_key = (str(ex.get("mint") or ""), str(ex.get("opened_at") or ""))
+                    if ex_key not in monitored_keys:
+                        merged_list.append(ex)
 
             first = merged_list[0] if merged_list else None
             if lane == "chart_slot":
-                new_focus = focus_state or st["focus_state"]
+                if monitored_keys is not None:
+                    if any(int(p.get("token_amount") or 0) > 0 for p in merged_list):
+                        new_focus = FocusState.IN_POSITION.value
+                    elif any(p.get("watch_started_at") for p in merged_list):
+                        new_focus = FocusState.WATCHING_REENTRY.value
+                    else:
+                        new_focus = FocusState.SCANNING.value
+                else:
+                    new_focus = focus_state or st["focus_state"]
                 self._db._conn.execute(
                     """
                     UPDATE agent_state

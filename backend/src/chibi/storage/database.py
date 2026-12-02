@@ -62,6 +62,7 @@ class AgentDatabase(RepositoriesMixin):
             c.execute("CREATE SEQUENCE IF NOT EXISTS trades_id_seq START 1")
             c.execute("CREATE SEQUENCE IF NOT EXISTS decisions_id_seq START 1")
             c.execute("CREATE SEQUENCE IF NOT EXISTS action_log_id_seq START 1")
+            c.execute("CREATE SEQUENCE IF NOT EXISTS monitor_ticks_id_seq START 1")
 
             c.execute(
                 """
@@ -227,7 +228,51 @@ class AgentDatabase(RepositoriesMixin):
                     dex_id VARCHAR,
                     router VARCHAR,
                     route_pool_keys VARCHAR,
-                    pool_route_status VARCHAR
+                    pool_route_status VARCHAR,
+                    quote_requested_at VARCHAR,
+                    quote_responded_at VARCHAR
+                )
+                """
+            )
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS quote_requested_at VARCHAR")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS quote_responded_at VARCHAR")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS breach_observed_at VARCHAR")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS decision_at VARCHAR")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS queued_at VARCHAR")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS execution_completed_at VARCHAR")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS quote_age_s DOUBLE")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS trigger_to_quote_ms DOUBLE")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS execution_delay_ms DOUBLE")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS quote_deterioration_sol DOUBLE")
+            c.execute("ALTER TABLE action_log ADD COLUMN IF NOT EXISTS monitor_tick_id VARCHAR")
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS monitor_ticks (
+                    id INTEGER DEFAULT nextval('monitor_ticks_id_seq') PRIMARY KEY,
+                    tick_id VARCHAR NOT NULL,
+                    scheduled_at VARCHAR,
+                    started_at VARCHAR NOT NULL,
+                    completed_at VARCHAR,
+                    inter_tick_interval_s DOUBLE,
+                    scheduling_drift_s DOUBLE,
+                    mint VARCHAR NOT NULL,
+                    symbol VARCHAR,
+                    opened_at VARCHAR,
+                    valuation_source VARCHAR,
+                    valuation_age_s DOUBLE,
+                    observed_sol_value DOUBLE,
+                    gross_pnl_pct DOUBLE,
+                    est_net_pnl_pct DOUBLE,
+                    mfe_pct DOUBLE,
+                    mae_pct DOUBLE,
+                    effective_sl_pct DOUBLE,
+                    trail_armed BOOLEAN,
+                    trail_pullback_pct DOUBLE,
+                    breakeven_armed BOOLEAN,
+                    exit_triggered BOOLEAN,
+                    exit_reason VARCHAR,
+                    threshold_breached BOOLEAN,
+                    breach_observed_at VARCHAR
                 )
                 """
             )

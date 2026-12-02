@@ -22,7 +22,7 @@ from chibi.storage.market_snapshots import MarketSnapshotStore
 from chibi.strategies.safety_gate import SafetyGate
 
 
-def build_agent_graph(
+def _build_nodes(
     *,
     config: AgentConfig,
     db: AgentDatabase,
@@ -33,8 +33,7 @@ def build_agent_graph(
     gecko: GeckoTerminalClient,
     safety_gate: SafetyGate,
     snapshots: MarketSnapshotStore | None = None,
-) -> Any:
-    """Compile the 5-node LangGraph StateGraph (scanner, safety_gate, alpha, position_monitor, executor)."""
+) -> dict[str, Any]:
 
     async def scanner_node(state: AgentGraphState) -> dict[str, Any]:
         return await run_scanner_node(
@@ -186,6 +185,145 @@ def build_agent_graph(
             "active_position": st["active_position"],
         }
 
+    return {
+        "scanner": scanner_node,
+        "safety_gate": safety_gate_node,
+        "alpha": alpha_node,
+        "position_monitor": position_monitor_node,
+        "executor": executor_node,
+    }
+
+
+def _has_chart_entry_capacity(state: AgentGraphState, config: AgentConfig) -> bool:
+    chart_pos = state.get("chart_positions") or []
+    whale_pos = state.get("whale_positions") or []
+    chart_open = sum(1 for p in chart_pos if int(p.get("token_amount") or 0) > 0)
+    whale_open = sum(1 for p in whale_pos if int(p.get("token_amount") or 0) > 0)
+    return chart_open < config.MAX_CHART_POSITIONS and (chart_open + whale_open) < config.MAX_OPEN_POSITIONS
+
+
+def build_entry_graph(
+    *,
+    config: AgentConfig,
+    db: AgentDatabase,
+    ledger: StateLedger,
+    decision_client: GeminiDecisionClient,
+    http_client: httpx.AsyncClient,
+    jupiter: JupiterClient,
+    gecko: GeckoTerminalClient,
+    safety_gate: SafetyGate,
+    snapshots: MarketSnapshotStore | None = None,
+) -> Any:
+    """Compile the isolated entry discovery graph (scanner -> safety_gate -> alpha -> executor)."""
+    nodes = _build_nodes(
+        config=config,
+        db=db,
+        ledger=ledger,
+        decision_client=decision_client,
+        http_client=http_client,
+        jupiter=jupiter,
+        gecko=gecko,
+        safety_gate=safety_gate,
+        snapshots=snapshots,
+    )
+
+    def route_entry_scan(state: AgentGraphState) -> str:
+        return "scanner" if _has_chart_entry_capacity(state, config) else END
+
+    def route_after_scanner(state: AgentGraphState) -> str:
+        return "safety_gate" if state.get("raw_candidates") else END
+
+    def route_after_safety(state: AgentGraphState) -> str:
+        if state.get("pending_order"):
+            return "executor"
+        if state.get("safe_candidates"):
+            return "alpha"
+        return END
+
+    def route_if_order(state: AgentGraphState) -> str:
+        if state.get("_hard_stop_already_executed"):
+            return END
+        return "executor" if state.get("pending_order") else END
+
+    graph = StateGraph(AgentGraphState)
+    graph.add_node("scanner", nodes["scanner"])
+    graph.add_node("safety_gate", nodes["safety_gate"])
+    graph.add_node("alpha", nodes["alpha"])
+    graph.add_node("executor", nodes["executor"])
+
+    graph.add_conditional_edges(START, route_entry_scan, {"scanner": "scanner", END: END})
+    graph.add_conditional_edges("scanner", route_after_scanner, {"safety_gate": "safety_gate", END: END})
+    graph.add_conditional_edges("safety_gate", route_after_safety, {"executor": "executor", "alpha": "alpha", END: END})
+    graph.add_conditional_edges("alpha", route_if_order, {"executor": "executor", END: END})
+    graph.add_edge("executor", END)
+    return graph.compile()
+
+
+def build_position_monitor_graph(
+    *,
+    config: AgentConfig,
+    db: AgentDatabase,
+    ledger: StateLedger,
+    decision_client: GeminiDecisionClient,
+    http_client: httpx.AsyncClient,
+    jupiter: JupiterClient,
+    gecko: GeckoTerminalClient,
+    safety_gate: SafetyGate,
+    snapshots: MarketSnapshotStore | None = None,
+) -> Any:
+    """Compile the isolated position-monitoring graph (position_monitor -> executor)."""
+    nodes = _build_nodes(
+        config=config,
+        db=db,
+        ledger=ledger,
+        decision_client=decision_client,
+        http_client=http_client,
+        jupiter=jupiter,
+        gecko=gecko,
+        safety_gate=safety_gate,
+        snapshots=snapshots,
+    )
+
+    def route_after_monitor(state: AgentGraphState) -> str:
+        if state.get("pending_order") and not state.get("_hard_stop_already_executed"):
+            return "executor"
+        return END
+
+    graph = StateGraph(AgentGraphState)
+    graph.add_node("position_monitor", nodes["position_monitor"])
+    graph.add_node("executor", nodes["executor"])
+
+    graph.add_edge(START, "position_monitor")
+    graph.add_conditional_edges("position_monitor", route_after_monitor, {"executor": "executor", END: END})
+    graph.add_edge("executor", END)
+    return graph.compile()
+
+
+def build_agent_graph(
+    *,
+    config: AgentConfig,
+    db: AgentDatabase,
+    ledger: StateLedger,
+    decision_client: GeminiDecisionClient,
+    http_client: httpx.AsyncClient,
+    jupiter: JupiterClient,
+    gecko: GeckoTerminalClient,
+    safety_gate: SafetyGate,
+    snapshots: MarketSnapshotStore | None = None,
+) -> Any:
+    """Compile the 5-node LangGraph StateGraph (scanner, safety_gate, alpha, position_monitor, executor)."""
+    nodes = _build_nodes(
+        config=config,
+        db=db,
+        ledger=ledger,
+        decision_client=decision_client,
+        http_client=http_client,
+        jupiter=jupiter,
+        gecko=gecko,
+        safety_gate=safety_gate,
+        snapshots=snapshots,
+    )
+
     def route_entry(state: AgentGraphState) -> str:
         focus = state.get("focus_state", FocusState.SCANNING.value)
         chart_pos = state.get("chart_positions") or []
@@ -212,20 +350,14 @@ def build_agent_graph(
     def route_after_monitor(state: AgentGraphState) -> str:
         if state.get("pending_order") and not state.get("_hard_stop_already_executed"):
             return "executor"
-        chart_pos = state.get("chart_positions") or []
-        whale_pos = state.get("whale_positions") or []
-        chart_open = sum(1 for p in chart_pos if int(p.get("token_amount") or 0) > 0)
-        whale_open = sum(1 for p in whale_pos if int(p.get("token_amount") or 0) > 0)
-        if chart_open < config.MAX_CHART_POSITIONS and (chart_open + whale_open) < config.MAX_OPEN_POSITIONS:
-            return "scanner"
         return END
 
     graph = StateGraph(AgentGraphState)
-    graph.add_node("scanner", scanner_node)
-    graph.add_node("safety_gate", safety_gate_node)
-    graph.add_node("alpha", alpha_node)
-    graph.add_node("position_monitor", position_monitor_node)
-    graph.add_node("executor", executor_node)
+    graph.add_node("scanner", nodes["scanner"])
+    graph.add_node("safety_gate", nodes["safety_gate"])
+    graph.add_node("alpha", nodes["alpha"])
+    graph.add_node("position_monitor", nodes["position_monitor"])
+    graph.add_node("executor", nodes["executor"])
 
     graph.add_conditional_edges(START, route_entry, {"scanner": "scanner", "position_monitor": "position_monitor"})
     graph.add_conditional_edges("scanner", route_after_scanner, {"safety_gate": "safety_gate", END: END})
@@ -234,7 +366,7 @@ def build_agent_graph(
     graph.add_conditional_edges(
         "position_monitor",
         route_after_monitor,
-        {"executor": "executor", "scanner": "scanner", END: END},
+        {"executor": "executor", END: END},
     )
     graph.add_edge("executor", END)
     return graph.compile()

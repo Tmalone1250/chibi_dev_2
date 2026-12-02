@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import uuid
+from datetime import datetime, timezone
 
 import httpx
 import uvicorn
@@ -15,7 +18,9 @@ from chibi.clients.helius import HeliusClient
 from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig, load_config
 from chibi.domain.models import FocusState
-from chibi.engine.graph import build_agent_graph
+from chibi.engine.executor import execute_pending_order
+from chibi.engine.graph import build_entry_graph, build_position_monitor_graph
+from chibi.engine.monitor import apply_ai_position_assessments
 from chibi.engine.reconciler import reconcile_unresolved_intents
 from chibi.lanes.outcome_tracker import OutcomeTracker, run_outcome_tracker_loop
 from chibi.lanes.whale_lane import run_whale_lane_tick
@@ -33,6 +38,20 @@ logging.basicConfig(
 logger = logging.getLogger("chibi.main")
 
 
+def _build_initial_state(st: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "focus_state": st["focus_state"],
+        "sol_balance": st["sol_balance"],
+        "daily_start_sol": st["daily_start_sol"],
+        "daily_pnl_sol": st["daily_pnl_sol"],
+        "active_position": st["active_position"],
+        "whale_position": st["whale_position"],
+        "chart_positions": st["chart_positions"],
+        "whale_positions": st["whale_positions"],
+        "last_decision_rationale": st["last_decision_rationale"],
+    }
+
+
 async def run_autonomous_loop(
     *,
     config: AgentConfig,
@@ -45,7 +64,8 @@ async def run_autonomous_loop(
     decision_client: GeminiDecisionClient,
     snapshots: MarketSnapshotStore,
 ) -> None:
-    compiled = build_agent_graph(
+    """Independent entry discovery & alpha loop (never blocks open-position monitoring)."""
+    compiled = build_entry_graph(
         config=config,
         db=db,
         ledger=ledger,
@@ -69,39 +89,161 @@ async def run_autonomous_loop(
     while True:
         maybe_log_rss_memory(db=db, archive_dir=config.TELEMETRY_ARCHIVE_DIR)
         st = db.get_state()
-        initial_state = {
-            "focus_state": st["focus_state"],
-            "sol_balance": st["sol_balance"],
-            "daily_start_sol": st["daily_start_sol"],
-            "daily_pnl_sol": st["daily_pnl_sol"],
-            "active_position": st["active_position"],
-            "whale_position": st["whale_position"],
-            "chart_positions": st["chart_positions"],
-            "whale_positions": st["whale_positions"],
-            "last_decision_rationale": st["last_decision_rationale"],
-        }
         try:
-            result = await compiled.ainvoke(initial_state)
-            focus_state = result.get("focus_state", st["focus_state"])
+            await compiled.ainvoke(_build_initial_state(st))
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            logger.exception("LangGraph tick error: %s", exc)
-            focus_state = st["focus_state"]
+            logger.exception("LangGraph entry tick error: %s", exc)
 
-        # Enqueue open positions for background OHLCV enrichment (0ms non-blocking; worker drains separately)
-        try:
-            for pos in list(st.get("chart_positions") or []) + list(st.get("whale_positions") or []):
-                paddr = pos.get("pair_address") if isinstance(pos, dict) else None
-                if paddr:
-                    gecko.enqueue_ohlcv_enrichment(paddr, aggregate=5, limit=30, priority=0)
-        except Exception as exc:
-            logger.debug("Open-position OHLCV enqueue error: %s", exc)
+        await asyncio.sleep(config.SCAN_POLL_SECONDS)
 
-        sleep_sec = (
-            config.SCAN_POLL_SECONDS
-            if focus_state == FocusState.SCANNING.value
-            else config.MONITOR_POLL_SECONDS
+
+async def _run_deferred_ai_assessments(
+    due_ai_contexts: list[Any],
+    *,
+    config: AgentConfig,
+    db: AgentDatabase,
+    ledger: StateLedger,
+    http_client: httpx.AsyncClient,
+    jupiter: JupiterClient,
+    decision_client: GeminiDecisionClient,
+    safety_gate: SafetyGate,
+) -> None:
+    """Single-flight background Gemini position assessment; never blocks deterministic protection."""
+    try:
+        ai_exits, ai_mutated = await apply_ai_position_assessments(
+            due_ai_contexts,
+            config=config,
+            db=db,
+            ledger=ledger,
+            decision_client=decision_client,
         )
-        await asyncio.sleep(sleep_sec)
+        if ai_mutated:
+            monitored_keys = {(str(p.get("mint") or ""), str(p.get("opened_at") or "")) for p in ai_mutated.values()}
+            ledger.update_lane_positions_only(
+                lane="chart_slot",
+                positions=list(ai_mutated.values()),
+                monitored_keys=monitored_keys,
+            )
+        if ai_exits:
+            ai_exits.sort(key=lambda t: (t[0], t[1]))
+            order = ai_exits[0][2]
+            order.queued_at = datetime.now(timezone.utc).isoformat()
+            await execute_pending_order(
+                order,
+                config=config,
+                db=db,
+                ledger=ledger,
+                http_client=http_client,
+                jupiter=jupiter,
+                safety_gate=safety_gate,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("[PositionMonitorAI] Deferred AI position assessment error: %s", exc)
+
+
+async def run_position_monitor_loop(
+    *,
+    config: AgentConfig,
+    db: AgentDatabase,
+    ledger: StateLedger,
+    http_client: httpx.AsyncClient,
+    jupiter: JupiterClient,
+    gecko: GeckoTerminalClient,
+    safety_gate: SafetyGate,
+    decision_client: GeminiDecisionClient,
+    snapshots: MarketSnapshotStore,
+) -> None:
+    """Isolated, monotonic-clock loop for open-position monitoring & deterministic protective exits."""
+    compiled = build_position_monitor_graph(
+        config=config,
+        db=db,
+        ledger=ledger,
+        decision_client=decision_client,
+        http_client=http_client,
+        jupiter=jupiter,
+        gecko=gecko,
+        safety_gate=safety_gate,
+        snapshots=snapshots,
+    )
+    poll_s = max(0.01, float(config.MONITOR_POLL_SECONDS))
+    next_scheduled_mono = time.monotonic()
+    next_scheduled_utc = datetime.now(timezone.utc)
+    prev_start_mono: float | None = None
+    ai_task: asyncio.Task[Any] | None = None
+
+    try:
+        while True:
+            now_mono = time.monotonic()
+            if now_mono < next_scheduled_mono:
+                await asyncio.sleep(next_scheduled_mono - now_mono)
+                now_mono = time.monotonic()
+
+            actual_start_utc = datetime.now(timezone.utc)
+            drift_s = round(max(0.0, now_mono - next_scheduled_mono), 4)
+            interval_s = round(now_mono - prev_start_mono, 4) if prev_start_mono is not None else None
+            prev_start_mono = now_mono
+
+            st = db.get_state()
+            has_cond = bool(db.list_conditional_orders(active_only=True, limit=1))
+            if st.get("chart_positions") or st.get("focus_state") != FocusState.SCANNING.value or has_cond:
+                init_state = _build_initial_state(st)
+                init_state.update(
+                    {
+                        "monitor_tick_id": f"mon-{uuid.uuid4().hex[:12]}",
+                        "monitor_scheduled_at": next_scheduled_utc.isoformat(),
+                        "monitor_started_at": actual_start_utc.isoformat(),
+                        "monitor_inter_tick_interval_s": interval_s,
+                        "monitor_scheduling_drift_s": drift_s,
+                        "defer_ai_assessment": True,
+                    }
+                )
+                try:
+                    res = await compiled.ainvoke(init_state)
+                    due_ai = res.get("due_ai_contexts") or []
+                    if due_ai and (ai_task is None or ai_task.done()):
+                        ai_task = asyncio.create_task(
+                            _run_deferred_ai_assessments(
+                                due_ai,
+                                config=config,
+                                db=db,
+                                ledger=ledger,
+                                http_client=http_client,
+                                jupiter=jupiter,
+                                decision_client=decision_client,
+                                safety_gate=safety_gate,
+                            ),
+                            name="chibi-position-ai-assessment",
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.exception("Position monitor tick error: %s", exc)
+
+                # Enqueue open positions for background OHLCV enrichment (0ms non-blocking; worker drains separately)
+                try:
+                    latest_st = db.get_state()
+                    for pos in list(latest_st.get("chart_positions") or []) + list(latest_st.get("whale_positions") or []):
+                        paddr = pos.get("pair_address") if isinstance(pos, dict) else None
+                        if paddr:
+                            gecko.enqueue_ohlcv_enrichment(paddr, aggregate=5, limit=30, priority=0)
+                except Exception as exc:
+                    logger.debug("Open-position OHLCV enqueue error: %s", exc)
+
+            # Advance monotonic schedule without overlapping or bursting if a tick ran long
+            completed_mono = time.monotonic()
+            next_scheduled_mono = max(next_scheduled_mono + poll_s, completed_mono)
+            delta_s = next_scheduled_mono - completed_mono
+            next_scheduled_utc = datetime.fromtimestamp(time.time() + delta_s, tz=timezone.utc)
+    except asyncio.CancelledError:
+        if ai_task is not None and not ai_task.done():
+            ai_task.cancel()
+            await asyncio.gather(ai_task, return_exceptions=True)
+        logger.info("[PositionMonitorLoop] Shutting down cleanly")
+        raise
 
 
 async def run_gecko_enrichment_worker(
@@ -233,6 +375,20 @@ async def async_main() -> None:
                 snapshots=snapshots,
             ),
             name="chibi-autonomous-loop",
+        ),
+        asyncio.create_task(
+            run_position_monitor_loop(
+                config=config,
+                db=db,
+                ledger=ledger,
+                http_client=http_client,
+                jupiter=jupiter,
+                gecko=gecko,
+                safety_gate=safety_gate,
+                decision_client=decision_client,
+                snapshots=snapshots,
+            ),
+            name="chibi-position-monitor-loop",
         ),
         asyncio.create_task(
             run_gecko_enrichment_worker(

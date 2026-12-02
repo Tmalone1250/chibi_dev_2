@@ -55,6 +55,44 @@ ACTION_LOG_COLUMNS: list[str] = [
     "router",
     "route_pool_keys",
     "pool_route_status",
+    "quote_requested_at",
+    "quote_responded_at",
+    "breach_observed_at",
+    "decision_at",
+    "queued_at",
+    "execution_completed_at",
+    "quote_age_s",
+    "trigger_to_quote_ms",
+    "execution_delay_ms",
+    "quote_deterioration_sol",
+    "monitor_tick_id",
+]
+
+MONITOR_TICK_COLUMNS: list[str] = [
+    "tick_id",
+    "scheduled_at",
+    "started_at",
+    "completed_at",
+    "inter_tick_interval_s",
+    "scheduling_drift_s",
+    "mint",
+    "symbol",
+    "opened_at",
+    "valuation_source",
+    "valuation_age_s",
+    "observed_sol_value",
+    "gross_pnl_pct",
+    "est_net_pnl_pct",
+    "mfe_pct",
+    "mae_pct",
+    "effective_sl_pct",
+    "trail_armed",
+    "trail_pullback_pct",
+    "breakeven_armed",
+    "exit_triggered",
+    "exit_reason",
+    "threshold_breached",
+    "breach_observed_at",
 ]
 
 EXPORT_TYPE_ACTIONS: dict[str, Optional[list[str]]] = {
@@ -1036,6 +1074,53 @@ class RepositoriesMixin:
                 f"INSERT INTO action_log ({', '.join(cols)}) VALUES ({placeholders})",
                 values,
             )
+
+    def log_monitor_ticks_batch(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        max_rows: int = 5000,
+    ) -> None:
+        if not rows:
+            return
+        cols = MONITOR_TICK_COLUMNS
+        placeholders = ", ".join("?" for _ in cols)
+        cols_sql = ", ".join(cols)
+        with self._lock:
+            for r in rows:
+                self._conn.execute(
+                    f"INSERT INTO monitor_ticks ({cols_sql}) VALUES ({placeholders})",
+                    [r.get(c) for c in cols],
+                )
+            if max_rows > 0:
+                self._conn.execute(
+                    f"""
+                    DELETE FROM monitor_ticks
+                    WHERE id NOT IN (
+                        SELECT id FROM monitor_ticks
+                        ORDER BY id DESC
+                        LIMIT {int(max_rows)}
+                    )
+                    """
+                )
+
+    def get_monitor_ticks(self, *, limit: int = 1000) -> list[dict[str, Any]]:
+        cols_sql = ", ".join(MONITOR_TICK_COLUMNS)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {cols_sql} FROM monitor_ticks ORDER BY id DESC LIMIT ?",
+                [int(limit)],
+            ).fetchall()
+        return [dict(zip(MONITOR_TICK_COLUMNS, r)) for r in rows]
+
+    def export_monitor_ticks_csv(self, *, limit: int = 5000) -> str:
+        rows = self.get_monitor_ticks(limit=limit)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(MONITOR_TICK_COLUMNS)
+        for row in rows:
+            writer.writerow(["" if row.get(col) is None else row.get(col) for col in MONITOR_TICK_COLUMNS])
+        return buf.getvalue()
 
     def get_action_log(
         self,

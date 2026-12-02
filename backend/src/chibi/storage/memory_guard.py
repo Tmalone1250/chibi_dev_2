@@ -176,6 +176,16 @@ def prune_duckdb_tables(
             )
             """
         )
+        conn.execute(
+            """
+            DELETE FROM monitor_ticks
+            WHERE id NOT IN (
+                SELECT id FROM monitor_ticks
+                ORDER BY id DESC
+                LIMIT 5000
+            )
+            """
+        )
         stats["pruned"] = 1
     if archive_dir and to_archive_decisions:
         try:

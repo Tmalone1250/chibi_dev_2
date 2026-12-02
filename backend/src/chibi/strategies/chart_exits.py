@@ -56,6 +56,9 @@ def evaluate_chart_exit(
     config: AgentConfig,
     now_dt: Optional[datetime] = None,
     current_price_usd: Optional[float] = None,
+    price_source: Optional[str] = None,
+    monitor_tick_id: Optional[str] = None,
+    breach_observed_at: Optional[str] = None,
 ) -> Optional[ExitDecision]:
     """Evaluate 5-layer Chart Exit Engine and mutate position tracking fields in place."""
     now = now_dt or datetime.now(timezone.utc)
@@ -134,6 +137,11 @@ def evaluate_chart_exit(
             apply_cooldown=apply_cooldown,
             opened_at=pos.get("opened_at"),
             entry_liquidity_usd=float(pos.get("entry_liquidity_usd") or 0.0),
+            monitor_tick_id=monitor_tick_id,
+            monitor_sol_value=round(current_sol, 6),
+            price_source=price_source,
+            breach_observed_at=breach_observed_at or now.isoformat(),
+            decision_at=now.isoformat(),
         )
 
     # Priority 0: HARD_STOP_LOSS (unconditional regardless of ownership; never loosens past config floor)

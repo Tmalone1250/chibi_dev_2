@@ -196,6 +196,13 @@ class PendingOrder(BaseModel):
     approval_price_observed_at: Optional[str] = None
     approval_price_source: Optional[str] = None
     approval_pair_address: Optional[str] = None
+    # Monitor valuation & protective timing provenance for exits
+    monitor_tick_id: Optional[str] = None
+    monitor_sol_value: Optional[float] = None
+    price_source: Optional[str] = None
+    breach_observed_at: Optional[str] = None
+    decision_at: Optional[str] = None
+    queued_at: Optional[str] = None
 
 
 class ActivePosition(BaseModel):
@@ -298,3 +305,10 @@ class AgentGraphState(TypedDict, total=False):
     last_decision_rationale: str
     halted_daily_loss: bool
     _hard_stop_already_executed: bool
+    monitor_tick_id: str
+    monitor_scheduled_at: str
+    monitor_started_at: str
+    monitor_inter_tick_interval_s: Optional[float]
+    monitor_scheduling_drift_s: Optional[float]
+    defer_ai_assessment: bool
+    due_ai_contexts: list[Any]

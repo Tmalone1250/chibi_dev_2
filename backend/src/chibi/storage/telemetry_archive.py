@@ -247,6 +247,13 @@ def _action_key(row: dict[str, str]) -> str:
     )
 
 
+def _monitor_tick_key(row: dict[str, str]) -> str:
+    tick_id = (row.get("tick_id") or "").strip()
+    mint = (row.get("mint") or "").strip()
+    opened = (row.get("opened_at") or "").strip()
+    return f"mon:{tick_id}:{mint}:{opened}"
+
+
 def _closed_trade_key(row: dict[str, str]) -> str:
     tid = (row.get("id") or "").strip()
     mint = (row.get("mint") or "").strip()
@@ -795,6 +802,18 @@ def _resolve_telemetry_api_key(env_file: Optional[Path] = None) -> str:
     return ""
 
 
+def _fetch_monitor_ticks_optional(
+    fetch_csv: Callable[[str, tuple[str, ...]], tuple[list[str], list[dict[str, str]]]],
+) -> tuple[list[str], list[dict[str, str]]]:
+    try:
+        return fetch_csv("/api/export/monitor-ticks.csv?limit=20000", ("tick_id", "started_at", "mint"))
+    except RuntimeError as exc:
+        if "HTTP 404" in str(exc):
+            from chibi.storage.repositories import MONITOR_TICK_COLUMNS
+            return list(MONITOR_TICK_COLUMNS), []
+        raise
+
+
 def _dataset_specs(
     fetch_csv: Optional[Callable[[str, tuple[str, ...]], tuple[list[str], list[dict[str, str]]]]] = None,
     fetch_telemetry: Optional[Callable[[], dict[str, Any]]] = None,
@@ -864,6 +883,22 @@ def _dataset_specs(
             ),
             "allow_update": True,
             "near_cap_count": 999999,
+        },
+        {
+            "name": "monitor_ticks",
+            "file": "chibi_monitor_ticks.csv",
+            "fetch": (lambda: _fetch_monitor_ticks_optional(fetch_csv))
+            if fetch_csv
+            else None,
+            "key_fn": _monitor_tick_key,
+            "ts_col": "started_at",
+            "sort_key_fn": lambda r: (
+                r.get("started_at", ""),
+                r.get("tick_id", ""),
+                r.get("mint", ""),
+            ),
+            "allow_update": False,
+            "near_cap_count": 4500,
         },
     ]
 

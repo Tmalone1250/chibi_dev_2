@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -22,6 +23,40 @@ from chibi.strategies.chart_exits import active_cost_basis_sol
 from chibi.strategies.safety_gate import SafetyGate
 
 logger = logging.getLogger("chibi.engine.executor")
+
+
+def _normalize_price_impact_pct(price_impact_raw: str) -> Optional[float]:
+    """Normalize Jupiter priceImpactPct to finite percentage points.
+
+    Jupiter Swap V2 returns negative decimal fractions (e.g. '-0.143795' for -14.38%),
+    while some mocks/providers pass positive percentage points (e.g. '12.5').
+    """
+    if not price_impact_raw:
+        return None
+    try:
+        val = float(price_impact_raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    if val < 0 and abs(val) <= 1.0:
+        return abs(val) * 100.0
+    return abs(val)
+
+
+def _ms_between(start_iso: Optional[str], end_iso: Optional[str]) -> Optional[float]:
+    if not start_iso or not end_iso:
+        return None
+    try:
+        s_dt = datetime.fromisoformat(str(start_iso))
+        e_dt = datetime.fromisoformat(str(end_iso))
+        if s_dt.tzinfo is None:
+            s_dt = s_dt.replace(tzinfo=timezone.utc)
+        if e_dt.tzinfo is None:
+            e_dt = e_dt.replace(tzinfo=timezone.utc)
+        return round(max(0.0, (e_dt - s_dt).total_seconds() * 1000.0), 2)
+    except Exception:
+        return None
 
 
 def _validate_route_pool_integrity(order_resp: dict[str, Any], order: PendingOrder) -> tuple[bool, str, list[str]]:
@@ -166,6 +201,7 @@ async def _execute_buy(
     released = False
     try:
         taker = str(keypair.pubkey()) if keypair is not None else None
+        quote_requested_at = utc_now().isoformat()
         order_resp = await jupiter.fetch_swap_order(
             http_client,
             input_mint=WSOL_MINT,
@@ -173,6 +209,7 @@ async def _execute_buy(
             amount_atomic=order.amount_atomic,
             taker=taker,
         )
+        quote_responded_at = utc_now().isoformat()
         if not order_resp or not order_resp.get("outAmount"):
             ledger.release_buy_reservation(res.reservation_id)
             released = True
@@ -199,15 +236,16 @@ async def _execute_buy(
                 released = True
                 return {"executed": False, "reason": "E4A_SLIPPAGE_EXCEEDED"}
 
-        if config.MAX_ENTRY_PRICE_IMPACT_PCT is not None and price_impact_raw:
-            try:
-                impact_pct = abs(float(price_impact_raw))
-                if impact_pct > config.MAX_ENTRY_PRICE_IMPACT_PCT:
-                    ledger.release_buy_reservation(res.reservation_id)
-                    released = True
-                    return {"executed": False, "reason": "E4A_PRICE_IMPACT_EXCEEDED"}
-            except ValueError:
-                pass
+        if config.MAX_ENTRY_PRICE_IMPACT_PCT is not None:
+            impact_pct = _normalize_price_impact_pct(price_impact_raw)
+            if impact_pct is None:
+                ledger.release_buy_reservation(res.reservation_id)
+                released = True
+                return {"executed": False, "reason": "E4A_PRICE_IMPACT_INVALID"}
+            if impact_pct > config.MAX_ENTRY_PRICE_IMPACT_PCT:
+                ledger.release_buy_reservation(res.reservation_id)
+                released = True
+                return {"executed": False, "reason": "E4A_PRICE_IMPACT_EXCEEDED"}
 
         if mode == "paper":
             tx_sig = f"paper-BUY-{order.mint[:8]}-{uuid.uuid4().hex[:6]}"
@@ -383,6 +421,8 @@ async def _execute_buy(
             router=router or None,
             route_pool_keys=",".join(route_keys) if route_keys else None,
             pool_route_status=route_status,
+            quote_requested_at=quote_requested_at,
+            quote_responded_at=quote_responded_at,
         )
         db.log_discovery_events_batch(
             [
@@ -445,20 +485,30 @@ async def _execute_exit(
 
     committed = False
     try:
+        live_tokens_avail = int(existing_pos.get("token_amount") or 0)
+        eff_amount_atomic = min(order.amount_atomic, live_tokens_avail) if live_tokens_avail > 0 else order.amount_atomic
         keypair = (
             Keypair.from_base58_string(config.SOLANA_PRIVATE_KEY_BS58.strip())
             if mode == "live" and config.SOLANA_PRIVATE_KEY_BS58.strip()
             else None
         )
+        quote_requested_at = utc_now().isoformat()
         order_resp = await jupiter.fetch_swap_order(
             http_client,
             input_mint=order.mint,
             output_mint=WSOL_MINT,
-            amount_atomic=order.amount_atomic,
+            amount_atomic=eff_amount_atomic,
             taker=str(keypair.pubkey()) if keypair else None,
         )
+        quote_responded_at = utc_now().isoformat()
 
         price_impact_raw = str((order_resp or {}).get("priceImpactPct") or "")
+        router = str((order_resp or {}).get("router") or "")
+        route_keys = [
+            str(((hop or {}).get("swapInfo") or {}).get("ammKey") or "")
+            for hop in ((order_resp or {}).get("routePlan") or [])
+            if ((hop or {}).get("swapInfo") or {}).get("ammKey")
+        ]
         if mode == "paper":
             raw_out = (order_resp or {}).get("outAmount")
             try:
@@ -508,14 +558,14 @@ async def _execute_exit(
 
         if order.side == "PARTIAL_SELL":
             rem_tokens_before = max(int(existing_pos.get("token_amount") or 1), 1)
-            frac = min(1.0, order.amount_atomic / rem_tokens_before)
+            frac = min(1.0, eff_amount_atomic / rem_tokens_before)
             active_basis_before = active_cost_basis_sol(existing_pos)
             cost_of_sold = active_basis_before * frac
             partial_pnl = round(received_sol - cost_of_sold - float(fee_sol or 0.0), 6)
             pnl_pct = round((partial_pnl / cost_of_sold) * 100.0, 2) if cost_of_sold > 0 else 0.0
 
             updated_pos = dict(existing_pos)
-            remaining_tokens = max(0, int(existing_pos.get("token_amount") or 0) - order.amount_atomic)
+            remaining_tokens = max(0, int(existing_pos.get("token_amount") or 0) - eff_amount_atomic)
             remaining_basis = max(0.0, active_basis_before - cost_of_sold)
             remaining_val = max(0.0, float(existing_pos.get("current_sol_value") or received_sol * 2.0) - received_sol)
             auto_arm = (
@@ -578,7 +628,7 @@ async def _execute_exit(
                 "side": order.side,
                 "mint": order.mint,
                 "symbol": order.symbol,
-                "in_amount": order.amount_atomic,
+                "in_amount": eff_amount_atomic,
                 "out_amount": int(round(received_sol * 1e9)),
                 "sol_value": round(received_sol, 6),
                 "pnl_sol": pnl_delta,
@@ -611,12 +661,23 @@ async def _execute_exit(
         if order.apply_cooldown:
             db.set_cooldown(order.mint, minutes=config.COOLDOWN_HOURS * 60.0, reason=order.reason, now=now_dt)
 
+        execution_completed_at = utc_now().isoformat()
+        quote_age_ms = _ms_between(quote_responded_at, execution_completed_at)
+        quote_age_s = round(quote_age_ms / 1000.0, 3) if quote_age_ms is not None else None
+        trigger_to_quote_ms = _ms_between(order.decision_at, quote_requested_at)
+        execution_delay_ms = _ms_between(order.decision_at or order.queued_at, execution_completed_at)
+        quote_deterioration_sol = (
+            round(received_sol - float(order.monitor_sol_value), 6)
+            if order.monitor_sol_value is not None
+            else None
+        )
+
         db.log_action(
             mode=mode,
             action=order.side,
             symbol=order.symbol,
             asset_id=order.mint,
-            qty=order.amount_atomic,
+            qty=eff_amount_atomic,
             notional=round(received_sol, 6),
             price_or_value=round(received_sol, 6),
             pnl_amount=pnl_delta,
@@ -625,8 +686,24 @@ async def _execute_exit(
             reason=order.reason,
             position_mfe_pct=existing_pos.get("mfe_pct"),
             position_mae_pct=existing_pos.get("mae_pct"),
+            jupiter_price_impact_raw=price_impact_raw or None,
+            monitor_sol_value=order.monitor_sol_value,
+            price_source=order.price_source,
             pair_address=order.pair_address,
             dex_id=order.dex_id,
+            router=router or None,
+            route_pool_keys=",".join(route_keys) if route_keys else None,
+            quote_requested_at=quote_requested_at,
+            quote_responded_at=quote_responded_at,
+            breach_observed_at=order.breach_observed_at,
+            decision_at=order.decision_at,
+            queued_at=order.queued_at,
+            execution_completed_at=execution_completed_at,
+            quote_age_s=quote_age_s,
+            trigger_to_quote_ms=trigger_to_quote_ms,
+            execution_delay_ms=execution_delay_ms,
+            quote_deterioration_sol=quote_deterioration_sol,
+            monitor_tick_id=order.monitor_tick_id,
         )
         logger.info(
             "[Executor] %s %s ($%s) -> %.4f SOL | pnl=%+.4f SOL (%.1f%%) | reason=%s",

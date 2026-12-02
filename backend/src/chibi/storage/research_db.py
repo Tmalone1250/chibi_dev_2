@@ -292,6 +292,67 @@ class ResearchDatabase:
                 router VARCHAR,
                 route_pool_keys VARCHAR,
                 pool_route_status VARCHAR,
+                quote_requested_at VARCHAR,
+                quote_responded_at VARCHAR,
+                breach_observed_at VARCHAR,
+                decision_at VARCHAR,
+                queued_at VARCHAR,
+                execution_completed_at VARCHAR,
+                quote_age_s DOUBLE,
+                trigger_to_quote_ms DOUBLE,
+                execution_delay_ms DOUBLE,
+                quote_deterioration_sol DOUBLE,
+                monitor_tick_id VARCHAR,
+                raw_row_json VARCHAR NOT NULL,
+                config_id VARCHAR NOT NULL,
+                deployment_revision VARCHAR NOT NULL,
+                ingested_at VARCHAR NOT NULL
+            )
+            """
+        )
+        for col_def in (
+            "quote_requested_at VARCHAR",
+            "quote_responded_at VARCHAR",
+            "breach_observed_at VARCHAR",
+            "decision_at VARCHAR",
+            "queued_at VARCHAR",
+            "execution_completed_at VARCHAR",
+            "quote_age_s DOUBLE",
+            "trigger_to_quote_ms DOUBLE",
+            "execution_delay_ms DOUBLE",
+            "quote_deterioration_sol DOUBLE",
+            "monitor_tick_id VARCHAR",
+        ):
+            c.execute(f"ALTER TABLE agent_actions ADD COLUMN IF NOT EXISTS {col_def}")
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS monitor_ticks (
+                record_key VARCHAR PRIMARY KEY,
+                row_hash VARCHAR NOT NULL,
+                tick_id VARCHAR NOT NULL,
+                scheduled_at VARCHAR,
+                started_at VARCHAR NOT NULL,
+                completed_at VARCHAR,
+                inter_tick_interval_s DOUBLE,
+                scheduling_drift_s DOUBLE,
+                mint VARCHAR NOT NULL,
+                symbol VARCHAR,
+                opened_at VARCHAR,
+                valuation_source VARCHAR,
+                valuation_age_s DOUBLE,
+                observed_sol_value DOUBLE,
+                gross_pnl_pct DOUBLE,
+                est_net_pnl_pct DOUBLE,
+                mfe_pct DOUBLE,
+                mae_pct DOUBLE,
+                effective_sl_pct DOUBLE,
+                trail_armed BOOLEAN,
+                trail_pullback_pct DOUBLE,
+                breakeven_armed BOOLEAN,
+                exit_triggered BOOLEAN,
+                exit_reason VARCHAR,
+                threshold_breached BOOLEAN,
+                breach_observed_at VARCHAR,
                 raw_row_json VARCHAR NOT NULL,
                 config_id VARCHAR NOT NULL,
                 deployment_revision VARCHAR NOT NULL,
@@ -499,10 +560,33 @@ class ResearchDatabase:
         return cid
 
     def record_provider_health(self, telemetry_payload: dict[str, Any], *, observed_at: Optional[str] = None) -> int:
-        """Persist provider health and latency observations from /api/telemetry."""
+        """Persist provider health and latency observations from /api/telemetry.
+
+        Reconciles the live ``provider_telemetry`` structure (``geckoterminal``,
+        ``gemini_decisions``, etc.) as well as legacy ``*_health`` keys,
+        distinguishing cumulative counters from point-in-time / interval metrics
+        and preserving missing fields as NULL rather than fabricating zero errors.
+        """
         now_iso = observed_at or utc_now_iso()
         inserted = 0
         providers: list[tuple[str, dict[str, Any]]] = []
+        seen_names: set[str] = set()
+
+        pt = telemetry_payload.get("provider_telemetry")
+        if isinstance(pt, dict):
+            pt_map = {
+                "geckoterminal": "geckoterminal",
+                "gemini_decisions": "gemini",
+                "gemini": "gemini",
+                "jupiter": "jupiter",
+                "helius": "helius",
+            }
+            for src_key, val in pt.items():
+                if isinstance(val, dict):
+                    pname = pt_map.get(str(src_key), str(src_key))
+                    providers.append((pname, val))
+                    seen_names.add(pname)
+
         for key, pname in (
             ("geckoterminal_health", "geckoterminal"),
             ("gemini_health", "gemini"),
@@ -510,17 +594,75 @@ class ResearchDatabase:
             ("helius_health", "helius"),
         ):
             val = telemetry_payload.get(key)
-            if isinstance(val, dict):
+            if isinstance(val, dict) and pname not in seen_names:
                 providers.append((pname, val))
+                seen_names.add(pname)
         if isinstance(telemetry_payload.get("provider_health"), dict):
             for pname, val in telemetry_payload["provider_health"].items():
-                if isinstance(val, dict):
+                if isinstance(val, dict) and str(pname) not in seen_names:
                     providers.append((str(pname), val))
+                    seen_names.add(str(pname))
 
         with self.transaction() as c:
             for pname, info in providers:
                 obs_id = f"{pname}:{now_iso}:{uuid.uuid4().hex[:8]}"
-                status = str(info.get("status") or ("BACKOFF" if info.get("backoff_active") else "OK"))
+                backoff_active = info.get("active_backoff")
+                if backoff_active is None:
+                    backoff_active = info.get("backoff_active")
+                rate_lim_raw = info.get("rate_limited")
+                if rate_lim_raw is None and backoff_active is not None:
+                    rate_lim_raw = bool(backoff_active)
+                rate_limited = _to_bool(rate_lim_raw) if rate_lim_raw is not None else None
+
+                if info.get("status"):
+                    status = str(info["status"])
+                elif backoff_active:
+                    status = "BACKOFF"
+                elif pname == "gemini" and (info.get("total_autonomous_calls") or 0) == 0 and not info.get("last_assessed_at"):
+                    status = "IDLE"
+                else:
+                    status = "OK"
+
+                latency_raw = info.get("latency_ms")
+                if latency_raw is None:
+                    latency_raw = info.get("avg_latency_ms")
+                if latency_raw is None:
+                    latency_raw = info.get("last_latency_ms")
+
+                backoff_sec_raw = info.get("backoff_remaining_seconds")
+                if backoff_sec_raw is None:
+                    backoff_sec_raw = info.get("backoff_seconds")
+
+                structured_detail = {
+                    "raw": info,
+                    "cumulative_counters": {
+                        k: info[k]
+                        for k in (
+                            "total_requests",
+                            "successful_requests",
+                            "http_429_count",
+                            "cache_hits",
+                            "total_autonomous_calls",
+                        )
+                        if k in info
+                    },
+                    "interval_observations": {
+                        k: info[k]
+                        for k in (
+                            "requests_last_60s",
+                            "rate_limit_budget_max",
+                            "rate_limit_window_seconds",
+                            "active_backoff",
+                            "backoff_remaining_seconds",
+                            "enrichment_queue_depth",
+                            "latest_data_age_seconds",
+                            "last_latency_ms",
+                            "avg_latency_ms",
+                            "last_assessed_at",
+                        )
+                        if k in info
+                    },
+                }
                 c.execute(
                     """
                     INSERT INTO provider_health_observations (
@@ -533,10 +675,10 @@ class ResearchDatabase:
                         now_iso,
                         pname,
                         status,
-                        _to_float(info.get("latency_ms") or info.get("avg_latency_ms")),
-                        _to_bool(info.get("rate_limited") or info.get("backoff_active")),
-                        _to_float(info.get("backoff_remaining_seconds") or info.get("backoff_seconds")),
-                        json.dumps(info, sort_keys=True, separators=(",", ":")),
+                        _to_float(latency_raw),
+                        rate_limited,
+                        _to_float(backoff_sec_raw),
+                        json.dumps(structured_detail, sort_keys=True, separators=(",", ":")),
                     ],
                 )
                 inserted += 1
@@ -701,6 +843,7 @@ class ResearchDatabase:
             "decisions": "decision_events",
             "actions": "agent_actions",
             "closed_trades": "closed_trades",
+            "monitor_ticks": "monitor_ticks",
         }
         table = table_map[dataset_name]
         added = 0
@@ -878,9 +1021,12 @@ class ResearchDatabase:
                     breakout_state, breakout_timeframe, breakout_vol_ratio, breakout_ema_ext_pct,
                     breakout_failed_gates, jupiter_price_impact_raw, monitor_sol_value,
                     price_source, position_mfe_pct, position_mae_pct, pair_address, dex_id,
-                    router, route_pool_keys, pool_route_status, raw_row_json,
-                    config_id, deployment_revision, ingested_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    router, route_pool_keys, pool_route_status,
+                    quote_requested_at, quote_responded_at, breach_observed_at, decision_at,
+                    queued_at, execution_completed_at, quote_age_s, trigger_to_quote_ms,
+                    execution_delay_ms, quote_deterioration_sol, monitor_tick_id,
+                    raw_row_json, config_id, deployment_revision, ingested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     record_key, row_hash, r.get("timestamp_utc"), r.get("bot"), r.get("mode"),
@@ -901,6 +1047,40 @@ class ResearchDatabase:
                     _to_float(r.get("position_mfe_pct")), _to_float(r.get("position_mae_pct")),
                     r.get("pair_address"), r.get("dex_id"), r.get("router"),
                     r.get("route_pool_keys"), r.get("pool_route_status"),
+                    r.get("quote_requested_at"), r.get("quote_responded_at"),
+                    r.get("breach_observed_at"), r.get("decision_at"), r.get("queued_at"),
+                    r.get("execution_completed_at"), _to_float(r.get("quote_age_s")),
+                    _to_float(r.get("trigger_to_quote_ms")), _to_float(r.get("execution_delay_ms")),
+                    _to_float(r.get("quote_deterioration_sol")), r.get("monitor_tick_id"),
+                    raw_json, config_id, deployment_revision, ingested_at,
+                ],
+            )
+        elif dataset_name == "monitor_ticks":
+            c.execute(
+                """
+                INSERT INTO monitor_ticks (
+                    record_key, row_hash, tick_id, scheduled_at, started_at, completed_at,
+                    inter_tick_interval_s, scheduling_drift_s, mint, symbol, opened_at,
+                    valuation_source, valuation_age_s, observed_sol_value, gross_pnl_pct,
+                    est_net_pnl_pct, mfe_pct, mae_pct, effective_sl_pct, trail_armed,
+                    trail_pullback_pct, breakeven_armed, exit_triggered, exit_reason,
+                    threshold_breached, breach_observed_at,
+                    raw_row_json, config_id, deployment_revision, ingested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    record_key, row_hash, r.get("tick_id"), r.get("scheduled_at"),
+                    r.get("started_at"), r.get("completed_at"),
+                    _to_float(r.get("inter_tick_interval_s")), _to_float(r.get("scheduling_drift_s")),
+                    r.get("mint"), r.get("symbol"), r.get("opened_at"),
+                    r.get("valuation_source"), _to_float(r.get("valuation_age_s")),
+                    _to_float(r.get("observed_sol_value")), _to_float(r.get("gross_pnl_pct")),
+                    _to_float(r.get("est_net_pnl_pct")), _to_float(r.get("mfe_pct")),
+                    _to_float(r.get("mae_pct")), _to_float(r.get("effective_sl_pct")),
+                    _to_bool(r.get("trail_armed")), _to_float(r.get("trail_pullback_pct")),
+                    _to_bool(r.get("breakeven_armed")), _to_bool(r.get("exit_triggered")),
+                    r.get("exit_reason"), _to_bool(r.get("threshold_breached")),
+                    r.get("breach_observed_at"),
                     raw_json, config_id, deployment_revision, ingested_at,
                 ],
             )
@@ -940,6 +1120,7 @@ class ResearchDatabase:
             "decisions": "decision_events",
             "actions": "agent_actions",
             "closed_trades": "closed_trades",
+            "monitor_ticks": "monitor_ticks",
         }
         table = table_map[dataset_name]
         db_raws = [r[0] for r in self._conn.execute(f"SELECT raw_row_json FROM {table}").fetchall()]
@@ -963,6 +1144,7 @@ class ResearchDatabase:
             "discovery_events",
             "agent_actions",
             "closed_trades",
+            "monitor_ticks",
             "provider_health_observations",
             "config_history",
             "archival_runs",

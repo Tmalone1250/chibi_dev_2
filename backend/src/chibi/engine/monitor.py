@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -356,7 +357,188 @@ async def resolve_position_sol_value(
             except (TypeError, ValueError):
                 pass
 
-    return est_sol, "jupiter_price_v3"
+    return est_sol, ("jupiter_price_v3" if (est_sol_per_token is not None and est_sol_per_token > 0) else "cached_position_value")
+
+
+def _tighten_protection(pos: dict[str, Any], *, gross_pnl_pct: float, config: AgentConfig) -> None:
+    """Monotonically tighten position protection (never loosen)."""
+    cur_sl = (
+        min(config.HARD_STOP_LOSS_PCT, float(pos["effective_hard_stop_pct"]))
+        if pos.get("effective_hard_stop_pct") is not None
+        else config.HARD_STOP_LOSS_PCT
+    )
+    pos["effective_hard_stop_pct"] = min(cur_sl, config.AI_POSITION_PROTECT_TIGHTEN_SL_PCT)
+    pos["trail_armed"] = True
+    if gross_pnl_pct >= config.BREAKEVEN_FLOOR_PCT * 100.0:
+        pos["breakeven_armed"] = True
+
+
+async def apply_ai_position_assessments(
+    due_ai_contexts: list[tuple[int, dict[str, Any], dict[str, Any], int]],
+    *,
+    config: AgentConfig,
+    db: AgentDatabase,
+    ledger: StateLedger,
+    decision_client: GeminiDecisionClient,
+    now_dt: Optional[datetime] = None,
+) -> tuple[list[tuple[int, int, PendingOrder]], dict[str, dict[str, Any]]]:
+    """Run batched AI position assessment, validate identity/freshness/ownership, and return exit orders & mutated positions."""
+    if not due_ai_contexts or not config.is_ai_position_manager_active():
+        return [], {}
+
+    ref_now = now_dt or utc_now()
+    assessments = await decision_client.evaluate_positions_batch(
+        [ctx for _, _, ctx, _ in due_ai_contexts],
+        config=config,
+    )
+    live_open_by_key = {
+        f"{p.get('mint')}:{p.get('opened_at')}": dict(p)
+        for p in (db.get_state(now=ref_now)["chart_positions"] or [])
+        if int(p.get("token_amount") or 0) > 0
+    }
+    now_post = utc_now()
+    exit_orders: list[tuple[int, int, PendingOrder]] = []
+    updated_positions_by_key: dict[str, dict[str, Any]] = {}
+
+    for idx, pos, ctx, pre_ownership_ver in due_ai_contexts:
+        key = f"{pos['mint']}:{pos.get('opened_at', '')}"
+        live_pos = live_open_by_key.get(key)
+        if live_pos is None:
+            continue
+        assess = assessments.get(key)
+        if assess is None:
+            continue
+        if assess.mint != pos["mint"] or assess.opened_at != str(pos.get("opened_at") or ""):
+            continue
+        try:
+            a_dt = datetime.fromisoformat(assess.assessed_at)
+            if a_dt.tzinfo is None:
+                a_dt = a_dt.replace(tzinfo=timezone.utc)
+            if (now_post - a_dt).total_seconds() > config.AI_POSITION_MAX_AGE_SECONDS:
+                continue
+        except Exception:
+            continue
+
+        mutated = dict(live_pos)
+        mutated["last_ai_assessment"] = assess.model_dump()
+        entry_reason = f"POSITION_{assess.action}"
+
+        live_ownership = str(live_pos.get("management_ownership") or "AI_MANAGED").upper()
+        live_ver = int(live_pos.get("ownership_version") or 0)
+        ownership_blocks_action = live_ownership == "OPERATOR_MANAGED" or live_ver != pre_ownership_ver
+
+        suppression_reason: Optional[str] = None
+        if ownership_blocks_action:
+            suppression_reason = (
+                f"ADVISORY_{assess.action} (OPERATOR_MANAGED)"
+                if live_ownership == "OPERATOR_MANAGED"
+                else f"STALE_OWNERSHIP_VERSION ({pre_ownership_ver}->{live_ver})"
+            )
+            entry_reason = suppression_reason
+        elif assess.action == "PROTECT" and assess.source in ("gemini_live", "deterministic_fallback"):
+            _tighten_protection(mutated, gross_pnl_pct=ctx["gross_pnl_pct"], config=config)
+            entry_reason = f"PROTECT_TIGHTENED (SL=-{mutated['effective_hard_stop_pct']*100:.0f}%, TRAIL=ON)"
+        elif (
+            assess.action == "EXIT"
+            and assess.source in ("gemini_live", "deterministic_fallback")
+            and assess.confidence >= config.AI_POSITION_MIN_EXIT_CONFIDENCE
+        ):
+            entry_reason = f"AI_POSITION_EXIT ({assess.confidence:.0%})"
+            exit_orders.append(
+                (
+                    5,
+                    idx,
+                    PendingOrder(
+                        lane="chart_slot",
+                        side="SELL",
+                        mint=mutated["mint"],
+                        symbol=mutated.get("symbol", ""),
+                        pair_address=mutated.get("pair_address"),
+                        dex_id=mutated.get("dex_id"),
+                        amount_atomic=int(mutated["token_amount"]),
+                        token_decimals=int(mutated.get("token_decimals") or 6),
+                        strategy=str(mutated.get("strategy") or "AI_DIRECTED_ENTRY"),
+                        reason=entry_reason,
+                        rationale=assess.rationale,
+                        entry_origin=str(mutated.get("entry_origin") or "AI").upper(),  # type: ignore[arg-type]
+                        exit_origin="AI",
+                        target_state=FocusState.SCANNING.value,
+                        apply_cooldown=True,
+                        opened_at=mutated.get("opened_at"),
+                        entry_liquidity_usd=float(mutated.get("entry_liquidity_usd") or 0.0),
+                        monitor_sol_value=round(float(ctx["current_sol_value"]), 6),
+                        price_source=str(ctx.get("price_source") or "jupiter_price_v3"),
+                        decision_at=now_post.isoformat(),
+                    ),
+                )
+            )
+        elif assess.action == "EXIT":
+            suppression_reason = (
+                f"EXIT_LOW_CONF ({assess.confidence:.0%} < {config.AI_POSITION_MIN_EXIT_CONFIDENCE:.0%})"
+            )
+            entry_reason = suppression_reason
+
+        updated_positions_by_key[key] = mutated
+        suppressed_exit_detail = (
+            {
+                "suppression_reason": suppression_reason,
+                "recommended_action": assess.action,
+                "confidence": assess.confidence,
+                "min_exit_confidence": config.AI_POSITION_MIN_EXIT_CONFIDENCE,
+                "assessed_at": assess.assessed_at,
+                "observed_sol_value": ctx.get("current_sol_value"),
+                "price_source": ctx.get("price_source"),
+                "gross_pnl_pct": ctx.get("gross_pnl_pct"),
+                "est_net_pnl_sol": ctx.get("est_net_pnl_sol"),
+                "mfe_pct": ctx.get("mfe_pct"),
+                "mae_pct": ctx.get("mae_pct"),
+                "effective_sl_pct": ctx.get("effective_sl_pct"),
+                "trail_armed": ctx.get("trail_armed"),
+                "breakeven_armed": ctx.get("breakeven_armed"),
+            }
+            if assess.action == "EXIT" and suppression_reason is not None
+            else None
+        )
+        db.log_decision(
+            mint=mutated["mint"],
+            symbol=mutated.get("symbol", ""),
+            phase="POSITION",
+            action=assess.action,
+            confidence=assess.confidence,
+            scores={
+                "source": assess.source,
+                "approved": assess.action == "EXIT" and entry_reason.startswith("AI_POSITION_EXIT"),
+                "entry_reason": entry_reason,
+                "observed_pnl_pct": assess.observed_pnl_pct,
+                "suppressed_exit": suppressed_exit_detail,
+            },
+            rationale=assess.rationale,
+            now=now_post,
+        )
+        db.log_action(
+            mode=config.EXECUTION_MODE,
+            action="POSITION_DECISION",
+            symbol=mutated.get("symbol", ""),
+            asset_id=mutated["mint"],
+            pnl_pct=assess.observed_pnl_pct,
+            strategy=str(mutated.get("strategy") or "AI_DIRECTED_ENTRY"),
+            reason=entry_reason,
+            monitor_sol_value=round(float(ctx["current_sol_value"]), 6),
+            price_source=str(ctx.get("price_source") or "jupiter_price_v3"),
+            position_mfe_pct=ctx.get("mfe_pct"),
+            position_mae_pct=ctx.get("mae_pct"),
+        )
+        logger.info(
+            "[Monitor/AI] $%s | action=%s(%.0f%%) src=%s | pnl=%+.1f%% | %s",
+            mutated.get("symbol", ""),
+            assess.action,
+            assess.confidence * 100,
+            assess.source,
+            assess.observed_pnl_pct,
+            entry_reason,
+        )
+
+    return exit_orders, updated_positions_by_key
 
 
 async def run_position_monitor_node(
@@ -372,13 +554,20 @@ async def run_position_monitor_node(
 ) -> dict[str, Any]:
     """Monitor open Chart positions & conditional orders: deterministic protection ALWAYS runs first, then paper-only AI assessment."""
     now_dt = utc_now()
+    tick_id = str(state.get("monitor_tick_id") or f"mon-{uuid.uuid4().hex[:12]}")
+    scheduled_at = str(state.get("monitor_scheduled_at") or now_dt.isoformat())
+    started_at = str(state.get("monitor_started_at") or now_dt.isoformat())
+    inter_tick_interval_s = state.get("monitor_inter_tick_interval_s")
+    scheduling_drift_s = state.get("monitor_scheduling_drift_s")
+    defer_ai = bool(state.get("defer_ai_assessment", False))
+
     st = db.get_state(now=now_dt)
     chart_positions = [dict(p) for p in (st["chart_positions"] or [])]
     active_cond = db.list_conditional_orders(active_only=True)
     if not chart_positions and not active_cond:
         if st["focus_state"] != FocusState.SCANNING.value:
             db.set_focus_state(FocusState.SCANNING.value)
-        return {"focus_state": FocusState.SCANNING.value, "chart_positions": [], "pending_order": None}
+        return {"focus_state": FocusState.SCANNING.value, "chart_positions": [], "pending_order": None, "due_ai_contexts": []}
 
     mints = list(
         dict.fromkeys(
@@ -404,12 +593,14 @@ async def run_position_monitor_node(
         st = db.get_state(now=now_dt)
         chart_positions = [dict(p) for p in (st["chart_positions"] or [])]
         if not chart_positions:
-            return {"focus_state": st["focus_state"], "chart_positions": [], "pending_order": None}
+            return {"focus_state": st["focus_state"], "chart_positions": [], "pending_order": None, "due_ai_contexts": []}
 
+    monitored_keys = {(str(p.get("mint") or ""), str(p.get("opened_at") or "")) for p in chart_positions}
     exit_candidates: list[tuple[int, int, PendingOrder]] = []
     reentry_order: Optional[PendingOrder] = None
     surviving_positions: list[dict[str, Any]] = []
     due_ai_contexts: list[tuple[int, dict[str, Any], dict[str, Any], int]] = []
+    tick_rows: list[dict[str, Any]] = []
 
     for idx, pos in enumerate(chart_positions):
         mint = pos["mint"]
@@ -427,13 +618,28 @@ async def run_position_monitor_node(
         buys_5m = int(m5.get("buys") or 0) if flow_available else None
         sells_5m = int(m5.get("sells") or 0) if flow_available else None
 
-        curr_sol, _ = await resolve_position_sol_value(
+        val_req_dt = utc_now()
+        curr_sol, price_source = await resolve_position_sol_value(
             pos,
             est_sol_per_token=prices_sol.get(mint),
             jupiter=jupiter,
             http_client=http_client,
             config=config,
         )
+        val_done_dt = utc_now()
+        if price_source in ("jupiter_price_v3", "jupiter_swap_v2_quote"):
+            pos["last_valued_at"] = val_done_dt.isoformat()
+            valuation_age_s: Optional[float] = round(max(0.0, (val_done_dt - val_req_dt).total_seconds()), 3)
+        elif pos.get("last_valued_at"):
+            try:
+                lv_dt = datetime.fromisoformat(str(pos["last_valued_at"]))
+                if lv_dt.tzinfo is None:
+                    lv_dt = lv_dt.replace(tzinfo=timezone.utc)
+                valuation_age_s = round(max(0.0, (val_done_dt - lv_dt).total_seconds()), 3)
+            except Exception:
+                valuation_age_s = None
+        else:
+            valuation_age_s = None
 
         # Case A: Open position (token_amount > 0)
         if int(pos.get("token_amount") or 0) > 0:
@@ -448,8 +654,56 @@ async def run_position_monitor_node(
                 config=config,
                 now_dt=now_dt,
                 current_price_usd=curr_price_usd,
+                price_source=price_source,
+                monitor_tick_id=tick_id,
             )
             surviving_positions.append(pos)
+
+            basis = active_cost_basis_sol(pos)
+            gross_pnl_pct = round(((curr_sol - basis) / basis) * 100.0, 4) if basis > 0 else None
+            net_info = compute_net_lifecycle_pnl(
+                pos,
+                current_sol=curr_sol,
+                est_close_fee_sol=config.PAPER_TX_FEE_SOL if config.EXECUTION_MODE == "paper" else 0.0,
+            )
+            est_net_pnl_pct = round(net_info[1] * 100.0, 4) if net_info is not None else None
+            eff_sl = config.HARD_STOP_LOSS_PCT
+            if pos.get("effective_hard_stop_pct") is not None:
+                eff_sl = min(eff_sl, float(pos["effective_hard_stop_pct"]))
+            trail_pb_pct = (
+                config.RUNNER_TRAIL_PULLBACK_PCT
+                if pos.get("partial_tp_taken")
+                else (config.TRAIL_PULLBACK_PCT * 100.0)
+            )
+            breach_observed_at = ex.order.breach_observed_at if ex is not None else None
+            tick_rows.append(
+                {
+                    "tick_id": tick_id,
+                    "scheduled_at": scheduled_at,
+                    "started_at": started_at,
+                    "completed_at": None,  # filled after loop
+                    "inter_tick_interval_s": inter_tick_interval_s,
+                    "scheduling_drift_s": scheduling_drift_s,
+                    "mint": mint,
+                    "symbol": pos.get("symbol", ""),
+                    "opened_at": pos.get("opened_at"),
+                    "valuation_source": price_source,
+                    "valuation_age_s": valuation_age_s,
+                    "observed_sol_value": round(curr_sol, 6),
+                    "gross_pnl_pct": gross_pnl_pct,
+                    "est_net_pnl_pct": est_net_pnl_pct,
+                    "mfe_pct": pos.get("mfe_pct"),
+                    "mae_pct": pos.get("mae_pct"),
+                    "effective_sl_pct": round(eff_sl * 100.0, 2),
+                    "trail_armed": bool(pos.get("trail_armed", False)),
+                    "trail_pullback_pct": round(trail_pb_pct, 2),
+                    "breakeven_armed": bool(pos.get("breakeven_armed", False)),
+                    "exit_triggered": ex is not None or bool(pos.get("pending_exit_reason")),
+                    "exit_reason": ex.order.reason if ex is not None else pos.get("pending_exit_reason"),
+                    "threshold_breached": ex is not None,
+                    "breach_observed_at": breach_observed_at,
+                }
+            )
 
             if ex is not None:
                 exit_candidates.append((ex.priority, idx, ex.order))
@@ -476,6 +730,8 @@ async def run_position_monitor_node(
                             apply_cooldown=True,
                             opened_at=pos.get("opened_at"),
                             entry_liquidity_usd=float(pos.get("entry_liquidity_usd") or 0.0),
+                            monitor_sol_value=round(curr_sol, 6),
+                            price_source=price_source,
                         ),
                     )
                 )
@@ -532,6 +788,7 @@ async def run_position_monitor_node(
                         "entry_sol": float(pos.get("entry_sol") or 0.0),
                         "remaining_basis_sol": basis,
                         "current_sol_value": curr_sol,
+                        "price_source": price_source,
                         "gross_pnl_sol": gross_pnl_sol,
                         "gross_pnl_pct": gross_pnl_pct,
                         "est_net_pnl_sol": net_info[0] if net_info is not None else None,
@@ -655,136 +912,33 @@ async def run_position_monitor_node(
 
             surviving_positions.append(pos)
 
-    # 4. Run batched AI position assessments ONLY if no higher-priority deterministic exit already queued
+    # 4. Run batched AI position assessments ONLY if no higher-priority deterministic exit already queued.
+    # When defer_ai_assessment=True (isolated 5s monitor loop), return due_ai_contexts so Gemini
+    # inference runs in a non-blocking single-flight task without delaying deterministic protection.
+    deferred_contexts: list[tuple[int, dict[str, Any], dict[str, Any], int]] = []
     if due_ai_contexts and not exit_candidates and config.is_ai_position_manager_active():
-        assessments = await decision_client.evaluate_positions_batch(
-            [ctx for _, _, ctx, _ in due_ai_contexts],
-            config=config,
-        )
-        # Re-read live DB open positions so we serialize against closed positions & Take Control ownership changes
-        live_open_by_key = {
-            f"{p.get('mint')}:{p.get('opened_at')}": p
-            for p in (db.get_state(now=now_dt)["chart_positions"] or [])
-            if int(p.get("token_amount") or 0) > 0
-        }
-        now_post = utc_now()
-
-        for idx, pos, ctx, pre_ownership_ver in due_ai_contexts:
-            key = f"{pos['mint']}:{pos.get('opened_at', '')}"
-            live_pos = live_open_by_key.get(key)
-            if live_pos is None:
-                continue
-            assess = assessments.get(key)
-            if assess is None:
-                continue
-            # Reject mismatched position identity
-            if assess.mint != pos["mint"] or assess.opened_at != str(pos.get("opened_at") or ""):
-                continue
-            # Reject stale assessments
-            try:
-                a_dt = datetime.fromisoformat(assess.assessed_at)
-                if a_dt.tzinfo is None:
-                    a_dt = a_dt.replace(tzinfo=timezone.utc)
-                if (now_post - a_dt).total_seconds() > config.AI_POSITION_MAX_AGE_SECONDS:
-                    continue
-            except Exception:
-                continue
-
-            pos["last_ai_assessment"] = assess.model_dump()
-            entry_reason = f"POSITION_{assess.action}"
-
-            live_ownership = str(live_pos.get("management_ownership") or "AI_MANAGED").upper()
-            live_ver = int(live_pos.get("ownership_version") or 0)
-            ownership_blocks_action = live_ownership == "OPERATOR_MANAGED" or live_ver != pre_ownership_ver
-
-            if ownership_blocks_action:
-                entry_reason = (
-                    f"ADVISORY_{assess.action} (OPERATOR_MANAGED)"
-                    if live_ownership == "OPERATOR_MANAGED"
-                    else f"STALE_OWNERSHIP_VERSION ({pre_ownership_ver}->{live_ver})"
-                )
-            elif assess.action == "PROTECT" and assess.source in ("gemini_live", "deterministic_fallback"):
-                # PROTECT may ONLY tighten existing protection, never loosen it
-                cur_sl = (
-                    min(config.HARD_STOP_LOSS_PCT, float(pos["effective_hard_stop_pct"]))
-                    if pos.get("effective_hard_stop_pct") is not None
-                    else config.HARD_STOP_LOSS_PCT
-                )
-                pos["effective_hard_stop_pct"] = min(cur_sl, config.AI_POSITION_PROTECT_TIGHTEN_SL_PCT)
-                pos["trail_armed"] = True
-                if ctx["gross_pnl_pct"] >= config.BREAKEVEN_FLOOR_PCT * 100.0:
-                    pos["breakeven_armed"] = True
-                entry_reason = f"PROTECT_TIGHTENED (SL=-{pos['effective_hard_stop_pct']*100:.0f}%, TRAIL=ON)"
-
-            elif (
-                assess.action == "EXIT"
-                and assess.source in ("gemini_live", "deterministic_fallback")
-                and assess.confidence >= config.AI_POSITION_MIN_EXIT_CONFIDENCE
-            ):
-                entry_reason = f"AI_POSITION_EXIT ({assess.confidence:.0%})"
-                exit_candidates.append(
-                    (
-                        5,  # Strictly lower priority than deterministic exits (0-4)
-                        idx,
-                        PendingOrder(
-                            lane="chart_slot",
-                            side="SELL",
-                            mint=pos["mint"],
-                            symbol=pos.get("symbol", ""),
-                            pair_address=pos.get("pair_address"),
-                            dex_id=pos.get("dex_id"),
-                            amount_atomic=int(pos["token_amount"]),
-                            token_decimals=int(pos.get("token_decimals") or 6),
-                            strategy=str(pos.get("strategy") or "AI_DIRECTED_ENTRY"),
-                            reason=entry_reason,
-                            rationale=assess.rationale,
-                            entry_origin=str(pos.get("entry_origin") or "AI").upper(),  # type: ignore[arg-type]
-                            exit_origin="AI",
-                            target_state=FocusState.SCANNING.value,
-                            apply_cooldown=True,
-                            opened_at=pos.get("opened_at"),
-                            entry_liquidity_usd=float(pos.get("entry_liquidity_usd") or 0.0),
-                        ),
-                    )
-                )
-            elif assess.action == "EXIT":
-                entry_reason = (
-                    f"EXIT_LOW_CONF ({assess.confidence:.0%} < {config.AI_POSITION_MIN_EXIT_CONFIDENCE:.0%})"
-                )
-
-            db.log_decision(
-                mint=pos["mint"],
-                symbol=pos.get("symbol", ""),
-                phase="POSITION",
-                action=assess.action,
-                confidence=assess.confidence,
-                scores={
-                    "source": assess.source,
-                    "approved": assess.action == "EXIT" and entry_reason.startswith("AI_POSITION_EXIT"),
-                    "entry_reason": entry_reason,
-                    "observed_pnl_pct": assess.observed_pnl_pct,
-                },
-                rationale=assess.rationale,
-                now=now_post,
+        if defer_ai:
+            deferred_contexts = list(due_ai_contexts)
+        else:
+            ai_exits, ai_mutated = await apply_ai_position_assessments(
+                due_ai_contexts,
+                config=config,
+                db=db,
+                ledger=ledger,
+                decision_client=decision_client,
+                now_dt=now_dt,
             )
-            db.log_action(
-                mode=config.EXECUTION_MODE,
-                action="POSITION_DECISION",
-                symbol=pos.get("symbol", ""),
-                asset_id=pos["mint"],
-                pnl_pct=assess.observed_pnl_pct,
-                strategy=str(pos.get("strategy") or "AI_DIRECTED_ENTRY"),
-                reason=entry_reason,
-            )
-            logger.info(
-                "[Monitor/AI] $%s | action=%s(%.0f%%) src=%s | pnl=%+.1f%% | %s",
-                pos.get("symbol", ""),
-                assess.action,
-                assess.confidence * 100,
-                assess.source,
-                assess.observed_pnl_pct,
-                entry_reason,
-            )
+            exit_candidates.extend(ai_exits)
+            for i, p in enumerate(surviving_positions):
+                k = f"{p.get('mint')}:{p.get('opened_at', '')}"
+                if k in ai_mutated:
+                    surviving_positions[i] = ai_mutated[k]
+
+    if tick_rows:
+        completed_iso = utc_now().isoformat()
+        for tr in tick_rows:
+            tr["completed_at"] = completed_iso
+        db.log_monitor_ticks_batch(tick_rows, max_rows=5000)
 
     new_focus = (
         FocusState.IN_POSITION.value
@@ -795,17 +949,27 @@ async def run_position_monitor_node(
             else FocusState.SCANNING.value
         )
     )
-    ledger.update_lane_positions_only(lane="chart_slot", positions=surviving_positions, focus_state=new_focus)
+    updated_state = ledger.update_lane_positions_only(
+        lane="chart_slot",
+        positions=surviving_positions,
+        focus_state=new_focus,
+        monitored_keys=monitored_keys,
+    )
 
     chosen_order: Optional[PendingOrder] = None
     if exit_candidates:
         exit_candidates.sort(key=lambda t: (t[0], t[1]))
         chosen_order = exit_candidates[0][2]
+        if chosen_order.queued_at is None:
+            chosen_order.queued_at = utc_now().isoformat()
     elif reentry_order is not None:
         chosen_order = reentry_order
+        if chosen_order.queued_at is None:
+            chosen_order.queued_at = utc_now().isoformat()
 
     return {
-        "focus_state": new_focus,
-        "chart_positions": surviving_positions,
+        "focus_state": updated_state["focus_state"],
+        "chart_positions": updated_state["chart_positions"],
         "pending_order": chosen_order.model_dump() if chosen_order else None,
+        "due_ai_contexts": deferred_contexts,
     }

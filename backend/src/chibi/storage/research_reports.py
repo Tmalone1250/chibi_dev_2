@@ -142,6 +142,35 @@ def generate_research_reports(
         """
     ).fetchall()
 
+    mon_agg = c.execute(
+        """
+        SELECT
+            COUNT(DISTINCT tick_id) AS total_monitor_ticks,
+            COUNT(*) AS total_position_evaluations,
+            ROUND(QUANTILE_CONT(inter_tick_interval_s, 0.50), 3) AS interval_p50_s,
+            ROUND(QUANTILE_CONT(inter_tick_interval_s, 0.95), 3) AS interval_p95_s,
+            ROUND(MAX(inter_tick_interval_s), 3) AS interval_max_s,
+            SUM(CASE WHEN COALESCE(inter_tick_interval_s, 0) > 7.5 OR COALESCE(scheduling_drift_s, 0) > 2.5 THEN 1 ELSE 0 END) AS missed_deadlines,
+            SUM(CASE WHEN COALESCE(valuation_age_s, 0) > 10.0 THEN 1 ELSE 0 END) AS stale_valuations,
+            ROUND(AVG(CASE WHEN COALESCE(exit_triggered, FALSE) AND exit_reason LIKE 'HARD_STOP_LOSS%' AND effective_sl_pct IS NOT NULL AND gross_pnl_pct IS NOT NULL THEN ABS(gross_pnl_pct) - effective_sl_pct END), 2) AS sl_overshoot_avg_pct,
+            ROUND(MAX(CASE WHEN COALESCE(exit_triggered, FALSE) AND exit_reason LIKE 'HARD_STOP_LOSS%' AND effective_sl_pct IS NOT NULL AND gross_pnl_pct IS NOT NULL THEN ABS(gross_pnl_pct) - effective_sl_pct END), 2) AS sl_overshoot_max_pct
+        FROM monitor_ticks
+        """
+    ).fetchone()
+    prot_agg = c.execute(
+        """
+        SELECT
+            COUNT(*) AS exit_actions_with_telemetry,
+            ROUND(QUANTILE_CONT(execution_delay_ms, 0.50), 1) AS exit_latency_p50_ms,
+            ROUND(MAX(execution_delay_ms), 1) AS exit_latency_max_ms,
+            ROUND(AVG(quote_deterioration_sol), 6) AS trigger_to_fill_deterioration_avg_sol,
+            ROUND(MIN(quote_deterioration_sol), 6) AS trigger_to_fill_deterioration_worst_sol
+        FROM agent_actions
+        WHERE action IN ('SELL', 'PARTIAL_SELL')
+          AND (execution_delay_ms IS NOT NULL OR quote_deterioration_sol IS NOT NULL)
+        """
+    ).fetchone()
+
     latest_summary = {
         "generated_at_utc": generated_at,
         "reporting_window": {
@@ -179,6 +208,22 @@ def generate_research_reports(
             "profit_factor": profit_factor,
             "expectancy_sol": expectancy,
             "avg_hold_seconds": float(tr_agg[8]) if tr_agg[8] is not None else None,
+        },
+        "monitoring_health": {
+            "total_monitor_ticks": int(mon_agg[0] or 0),
+            "total_position_evaluations": int(mon_agg[1] or 0),
+            "observed_interval_p50_s": float(mon_agg[2]) if mon_agg[2] is not None else None,
+            "observed_interval_p95_s": float(mon_agg[3]) if mon_agg[3] is not None else None,
+            "observed_interval_max_s": float(mon_agg[4]) if mon_agg[4] is not None else None,
+            "missed_deadlines": int(mon_agg[5] or 0),
+            "stale_valuations": int(mon_agg[6] or 0),
+            "threshold_overshoot_avg_pct": float(mon_agg[7]) if mon_agg[7] is not None else None,
+            "threshold_overshoot_max_pct": float(mon_agg[8]) if mon_agg[8] is not None else None,
+            "protective_exit_actions_with_telemetry": int(prot_agg[0] or 0),
+            "protective_exit_latency_p50_ms": float(prot_agg[1]) if prot_agg[1] is not None else None,
+            "protective_exit_latency_max_ms": float(prot_agg[2]) if prot_agg[2] is not None else None,
+            "trigger_to_fill_deterioration_avg_sol": float(prot_agg[3]) if prot_agg[3] is not None else None,
+            "trigger_to_fill_deterioration_worst_sol": float(prot_agg[4]) if prot_agg[4] is not None else None,
         },
         "configuration_cohorts": [
             {
@@ -326,7 +371,7 @@ def generate_research_reports(
 
     # 9. archive_health.json
     counts = {}
-    for tbl in ("ai_assessments", "decision_events", "discovery_events", "agent_actions", "closed_trades", "archival_runs", "archival_failures", "coverage_gaps", "record_conflicts"):
+    for tbl in ("ai_assessments", "decision_events", "discovery_events", "agent_actions", "closed_trades", "monitor_ticks", "archival_runs", "archival_failures", "coverage_gaps", "record_conflicts"):
         counts[tbl] = int(c.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
     recent_runs = c.execute(
         "SELECT run_id, started_at, finished_at, status, source_type FROM archival_runs ORDER BY finished_at DESC LIMIT 10"

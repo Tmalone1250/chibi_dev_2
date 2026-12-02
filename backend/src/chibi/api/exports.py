@@ -79,4 +79,15 @@ def build_exports_router(db: AgentDatabase) -> APIRouter:
     ) -> dict:
         return db.get_closed_trades_page(limit=limit, offset=offset)
 
+    @router.get("/api/export/monitor-ticks.csv")
+    def export_monitor_ticks_csv(
+        limit: int = Query(default=5000, ge=1, le=20000),
+    ) -> Response:
+        csv_body = db.export_monitor_ticks_csv(limit=limit)
+        return Response(
+            content=csv_body,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="chibi_monitor_ticks.csv"'},
+        )
+
     return router
