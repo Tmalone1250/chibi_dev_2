@@ -116,6 +116,17 @@ class AgentConfig(BaseSettings):
     MIN_VOL_1H_USD: float = 30_000.0
     MIN_LIQUIDITY_USD: float = 25_000.0
 
+    # --- Unified Observation Universe & Dynamic Candidate Ranking ---
+    UNIFIED_DISCOVERY_ENABLED: bool = True
+    OBSERVATION_MIN_MC_USD: float = 10_000.0
+    OBSERVATION_MAX_MC_USD: float = 10_000_000.0
+    OBSERVATION_MIN_LIQUIDITY_USD: float = 5_000.0
+    OBSERVATION_MIN_POOL_AGE_SECONDS: float = 0.0
+    OBSERVATION_MIN_VOL_1H_USD: float = 0.0
+    MAX_TRACKED_CANDIDATES: int = 50
+    AI_CANDIDATE_BATCH_SIZE: int = 10
+    DISCOVERY_TELEMETRY_MAX_ROWS: int = 5000
+
     MIN_BUY_CONFIDENCE: float = 0.60
     MIN_NARRATIVE_SCORE: float = 2.5
     MIN_MOMENTUM_SCORE: float = 3.0

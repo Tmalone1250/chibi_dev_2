@@ -49,12 +49,14 @@ def build_agent_graph(
         if not raw:
             return {"safe_candidates": []}
 
+        # Prioritize highest-ranked candidates and bound fresh safety checks per tick
+        raw.sort(key=lambda c: float(c.get("_rank_score") or 0.0), reverse=True)
         wl_by_mint = {w["mint"]: w for w in db.get_watchlist()}
         unchecked_mints = [
             cand["mint"]
             for cand in raw
             if cand.get("mint") and not (wl_by_mint.get(cand["mint"], {}).get("safety_passed"))
-        ]
+        ][: max(config.AI_CANDIDATE_BATCH_SIZE * 2, 10)]
         batched_shield = (
             await jupiter.fetch_shield_batch(http_client, unchecked_mints)
             if unchecked_mints
@@ -62,11 +64,14 @@ def build_agent_graph(
         )
 
         safe: list[dict[str, Any]] = []
+        safety_events: list[dict[str, Any]] = []
         for cand in raw:
             mint = cand.get("mint")
             if not mint:
                 continue
             wl = wl_by_mint.get(mint)
+            if not (wl and wl.get("safety_passed")) and mint not in unchecked_mints:
+                continue
             rep = await safety_gate.check_token_safety(
                 http_client,
                 mint,
@@ -76,7 +81,7 @@ def build_agent_graph(
                 prefetched_shield=batched_shield,
             )
             if rep.passed:
-                if wl is not None:
+                if wl is not None and not wl.get("safety_passed"):
                     db.upsert_watchlist_entry(
                         {
                             **wl,
@@ -86,6 +91,7 @@ def build_agent_graph(
                     )
                 safe.append(cand)
             elif not rep.transient_error:
+                reason_str = f"SAFETY_REJECT:{','.join(rep.reasons[:2])}"
                 db.remove_from_watchlist(mint)
                 db.set_cooldown(
                     mint,
@@ -97,9 +103,24 @@ def build_agent_graph(
                     action="EVICT",
                     symbol=cand.get("symbol", ""),
                     asset_id=mint,
-                    reason=f"SAFETY_REJECT:{','.join(rep.reasons[:2])}",
+                    reason=reason_str,
                 )
-        return {"safe_candidates": safe}
+                safety_events.append(
+                    {
+                        "mint": mint,
+                        "symbol": cand.get("symbol", ""),
+                        "discovery_source": cand.get("discovery_source", "UNKNOWN"),
+                        "stage": "SAFETY_GATE",
+                        "disposition": "REJECTED",
+                        "reason": reason_str,
+                        "mc_usd": cand.get("market_cap_usd"),
+                        "liq_usd": cand.get("liquidity_usd"),
+                        "provenance": "safety_gate",
+                    }
+                )
+        if safety_events:
+            db.log_discovery_events_batch(safety_events, max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS)
+        return {"safe_candidates": safe[: config.AI_CANDIDATE_BATCH_SIZE]}
 
     async def alpha_node(state: AgentGraphState) -> dict[str, Any]:
         return await run_alpha_node(

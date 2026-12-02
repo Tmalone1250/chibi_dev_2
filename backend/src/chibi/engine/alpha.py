@@ -76,9 +76,12 @@ def evaluate_ai_directed_gates(
             False,
             f"HIGH_VAMP ({dec.is_copycat_vamp:.2f} > {config.AI_DIRECTED_MAX_VAMP_SCORE:.2f})",
         )
-    min_mc, max_mc, _ = config.lane_bounds()
+    min_mc = config.MIN_MC_USD
+    max_mc = config.MAX_MC_USD
     if cand.liquidity_usd < config.MIN_LIQUIDITY_USD:
         return False, f"LOW_LIQUIDITY (${cand.liquidity_usd:,.0f})"
+    if cand.volume_1h_usd < config.MIN_VOL_1H_USD:
+        return False, f"LOW_VOLUME_1H (${cand.volume_1h_usd:,.0f})"
     if not (min_mc <= cand.market_cap_usd <= max_mc):
         return False, f"MC_OUT_OF_RANGE (${cand.market_cap_usd:,.0f})"
     return True, "APPROVED:AI_DIRECTED_ENTRY"
@@ -106,6 +109,11 @@ async def run_alpha_node(
         c["mint"] for c in (state.get("safe_candidates") or []) if isinstance(c, dict) and c.get("mint")
     }
     safe_entries = [w for w in watchlist if w["mint"] in safe_mints and w.get("safety_passed")]
+    safe_entries.sort(
+        key=lambda w: float((w.get("leg2_breakdown") or {}).get("rank_score") or 0.0),
+        reverse=True,
+    )
+    safe_entries = safe_entries[: max(1, int(config.AI_CANDIDATE_BATCH_SIZE))]
     if not safe_entries:
         return {"pending_order": None}
 
@@ -413,6 +421,24 @@ async def run_alpha_node(
             scores=scores_payload,
             rationale=dec.rationale,
             now=now_dt,
+        )
+        db.log_discovery_events_batch(
+            [
+                {
+                    "mint": mint,
+                    "symbol": cand.symbol,
+                    "discovery_source": cand.discovery_source,
+                    "stage": "ALPHA_DECISION_1",
+                    "disposition": "APPROVED" if approved else "DEFERRED",
+                    "reason": entry_reason or dec.action,
+                    "mc_usd": cand.market_cap_usd,
+                    "liq_usd": cand.liquidity_usd,
+                    "vol_1h_usd": cand.volume_1h_usd,
+                    "pool_age_seconds": cand.pair_age_seconds,
+                    "provenance": "cache" if dec.from_narrative_cache else "gemini_live",
+                }
+            ],
+            max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS,
         )
         db.log_action(
             mode=config.EXECUTION_MODE,

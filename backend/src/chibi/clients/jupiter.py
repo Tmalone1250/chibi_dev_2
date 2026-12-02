@@ -73,7 +73,7 @@ class JupiterClient:
 
         base = self._config.JUPITER_TOKENS_V2_BASE_URL.rstrip("/")
         endpoints = [f"{base}/toporganicscore/5m", f"{base}/toptrending/5m"]
-        max_mc = min(50_000_000.0, self._config.MAX_MC_USD)
+        max_mc = min(50_000_000.0, max(self._config.MAX_MC_USD, self._config.OBSERVATION_MAX_MC_USD))
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
 

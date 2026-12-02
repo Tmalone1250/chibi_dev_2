@@ -5,6 +5,7 @@
 
 import type {
   ClosedTrade,
+  DiscoveryFunnelStats,
   LiveJupiterPnl,
   PositionAssessmentSnapshot,
   TelemetryPayload,
@@ -122,6 +123,7 @@ export interface WorkstationViewModel {
   closedTrades: ClosedTrade[];
   performance: WorkstationPerformanceSummary;
   activeCooldowns: Array<{ mint: string; expires_at: string; reason: string }>;
+  discoveryFunnel: DiscoveryFunnelStats | null;
   xDiscovery: TelemetryPayload["x_discovery"] | null;
   whaleDiscovery: TelemetryPayload["whale_discovery"] | null;
 }
@@ -399,6 +401,7 @@ export function adaptTelemetryToWorkstation(payload: TelemetryPayload): Workstat
           : `All ${totalTrades} recorded DB lifecycles`,
     },
     activeCooldowns: Array.isArray(payload.active_cooldowns) ? payload.active_cooldowns : [],
+    discoveryFunnel: payload.discovery_funnel ?? null,
     xDiscovery: payload.x_discovery ?? null,
     whaleDiscovery: payload.whale_discovery ?? null,
   };

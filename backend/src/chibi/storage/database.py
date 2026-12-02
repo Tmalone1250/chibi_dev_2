@@ -421,6 +421,28 @@ class AgentDatabase(RepositoriesMixin):
                 )
                 """
             )
+            c.execute("CREATE SEQUENCE IF NOT EXISTS discovery_telemetry_id_seq START 1")
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS discovery_telemetry (
+                    id INTEGER DEFAULT nextval('discovery_telemetry_id_seq') PRIMARY KEY,
+                    timestamp_utc VARCHAR NOT NULL,
+                    mint VARCHAR NOT NULL,
+                    symbol VARCHAR,
+                    discovery_source VARCHAR,
+                    stage VARCHAR NOT NULL,
+                    disposition VARCHAR NOT NULL,
+                    reason VARCHAR NOT NULL,
+                    mc_usd DOUBLE,
+                    liq_usd DOUBLE,
+                    vol_1h_usd DOUBLE,
+                    pool_age_seconds DOUBLE,
+                    rank_score DOUBLE,
+                    provenance VARCHAR,
+                    thresholds_json VARCHAR
+                )
+                """
+            )
 
     def _ensure_initial_state(self, *, starting_sol: float) -> None:
         now_dt = utc_now()

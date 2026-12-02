@@ -60,6 +60,7 @@ class GeckoTerminalClient:
         self._backoff_until: float = 0.0
         self._consecutive_429: int = 0
         self._trending_cache: dict[str, Any] = {"mints": [], "fetched_at": 0.0, "backoff_until": 0.0}
+        self._new_pools_cache: dict[str, Any] = {"mints": [], "fetched_at": 0.0, "backoff_until": 0.0}
         self._ohlcv_cache: dict[str, dict[str, Any]] = {}
         self._breakout_cache: dict[str, dict[str, Any]] = {}
 
@@ -70,21 +71,28 @@ class GeckoTerminalClient:
             self._lock_loop_id = loop_id
         return self._lock
 
-    async def fetch_trending_mints(self, client: httpx.AsyncClient) -> list[str]:
+    async def _fetch_pool_mints(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        endpoint: str,
+        cache: dict[str, Any],
+        label: str,
+    ) -> list[str]:
         now = time.time()
-        if (now - float(self._trending_cache["fetched_at"])) < self._config.GECKOTERMINAL_CACHE_SECONDS:
-            return list(self._trending_cache["mints"])
-        if now < float(self._trending_cache["backoff_until"]):
-            return list(self._trending_cache["mints"])
+        if (now - float(cache["fetched_at"])) < self._config.GECKOTERMINAL_CACHE_SECONDS:
+            return list(cache["mints"])
+        if now < float(cache["backoff_until"]):
+            return list(cache["mints"])
 
-        url = f"{self._config.GECKOTERMINAL_BASE_URL.rstrip('/')}/networks/solana/trending_pools?include=base_token"
+        url = f"{self._config.GECKOTERMINAL_BASE_URL.rstrip('/')}{endpoint}"
         try:
             resp = await client.get(url, timeout=10.0)
             if resp.status_code == 429:
-                self._trending_cache["backoff_until"] = now + 60.0
-                return list(self._trending_cache["mints"])
+                cache["backoff_until"] = now + 60.0
+                return list(cache["mints"])
             if resp.status_code != 200:
-                return list(self._trending_cache["mints"])
+                return list(cache["mints"])
             payload = resp.json()
             mints: list[str] = []
             seen: set[str] = set()
@@ -95,11 +103,27 @@ class GeckoTerminalClient:
                 if addr and addr not in seen:
                     seen.add(addr)
                     mints.append(addr)
-            self._trending_cache = {"mints": mints, "fetched_at": now, "backoff_until": 0.0}
+            cache.update({"mints": mints, "fetched_at": now, "backoff_until": 0.0})
             return list(mints)
         except Exception as exc:
-            logger.debug("GeckoTerminal trending error: %s", exc)
-            return list(self._trending_cache["mints"])
+            logger.debug("GeckoTerminal %s error: %s", label, exc)
+            return list(cache["mints"])
+
+    async def fetch_trending_mints(self, client: httpx.AsyncClient) -> list[str]:
+        return await self._fetch_pool_mints(
+            client,
+            endpoint="/networks/solana/trending_pools?include=base_token",
+            cache=self._trending_cache,
+            label="trending",
+        )
+
+    async def fetch_new_pools_mints(self, client: httpx.AsyncClient) -> list[str]:
+        return await self._fetch_pool_mints(
+            client,
+            endpoint="/networks/solana/new_pools?include=base_token",
+            cache=self._new_pools_cache,
+            label="new_pools",
+        )
 
     async def fetch_ohlcv(
         self,

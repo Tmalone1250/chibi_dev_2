@@ -361,6 +361,21 @@ async def _execute_buy(
             route_pool_keys=",".join(route_keys) if route_keys else None,
             pool_route_status=route_status,
         )
+        db.log_discovery_events_batch(
+            [
+                {
+                    "mint": order.mint,
+                    "symbol": order.symbol,
+                    "discovery_source": order.entry_origin,
+                    "stage": "EXECUTION",
+                    "disposition": "EXECUTED",
+                    "reason": buy_reason or "BUY_EXECUTED",
+                    "liq_usd": order.entry_liquidity_usd,
+                    "provenance": f"executor:{mode}",
+                }
+            ],
+            max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS,
+        )
         logger.info(
             "[Executor] BUY %s ($%s) %.4f SOL -> %d tokens | strat=%s | sig=%s",
             order.mint[:8],

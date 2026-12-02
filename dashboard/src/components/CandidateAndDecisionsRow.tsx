@@ -8,6 +8,7 @@ import {
   formatUsdCompact,
   truncateAddress,
 } from "@/lib/formatters";
+import type { DiscoveryFunnelStats } from "@/lib/types";
 import {
   WorkstationCandidate,
   WorkstationDecisionItem,
@@ -16,6 +17,7 @@ import {
 interface Props {
   candidates: WorkstationCandidate[];
   decisions: WorkstationDecisionItem[];
+  funnel?: DiscoveryFunnelStats | null;
   stale: boolean;
 }
 
@@ -26,11 +28,46 @@ const STATUS_STYLE: Record<string, string> = {
   BLOCKED: "border-rose-500/40 bg-rose-500/15 text-rose-300",
 };
 
-export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props) {
+export function CandidateAndDecisionsRow({ candidates, decisions, funnel, stale }: Props) {
   const latestDecisionTs = decisions.length > 0 ? decisions[0].timestamp : null;
 
   return (
-    <div className={`grid grid-cols-1 gap-4 lg:grid-cols-5 ${stale ? "opacity-65" : ""}`}>
+    <div className={`space-y-4 ${stale ? "opacity-65" : ""}`}>
+      {funnel && (
+        <section
+          aria-label="Discovery funnel"
+          className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3"
+        >
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              Discovery &amp; Screening Funnel
+            </h2>
+            <a
+              href="/api/export/discovery"
+              download="chibi_discovery_telemetry.csv"
+              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
+            >
+              <Download className="h-3 w-3" /> Discovery CSV
+            </a>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+            {[
+              ["Discovered", funnel.unique_mints_encountered],
+              ["Obs Eligible", funnel.observation_eligible],
+              ["Tracked Queue", funnel.tracked_candidates],
+              ["AI Assessed", funnel.ai_assessed_candidates],
+              ["Approved", funnel.approved_entries],
+              ["Traded", funnel.executed_trades],
+            ].map(([label, val]) => (
+              <div key={String(label)} className="rounded-lg border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5">
+                <div className="text-[10px] uppercase tracking-wider text-slate-500">{label}</div>
+                <div className="font-mono text-sm font-bold text-slate-100">{val}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
       {/* Left 3/5: AI-Directed Candidate Pipeline */}
       <section
         aria-label="Candidate pipeline"
@@ -262,6 +299,7 @@ export function CandidateAndDecisionsRow({ candidates, decisions, stale }: Props
           )}
         </div>
       </section>
+      </div>
     </div>
   );
 }

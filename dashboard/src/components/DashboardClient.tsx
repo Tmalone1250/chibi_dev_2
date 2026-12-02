@@ -127,6 +127,7 @@ export function DashboardClient() {
           <CandidateAndDecisionsRow
             candidates={vm.candidates}
             decisions={vm.decisions}
+            funnel={vm.discoveryFunnel}
             stale={isStale}
           />
 

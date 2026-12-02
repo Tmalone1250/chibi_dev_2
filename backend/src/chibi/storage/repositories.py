@@ -114,6 +114,24 @@ DECISION_LOG_COLUMNS: list[str] = [
     "rationale",
 ]
 
+DISCOVERY_TELEMETRY_COLUMNS: list[str] = [
+    "id",
+    "timestamp_utc",
+    "mint",
+    "symbol",
+    "discovery_source",
+    "stage",
+    "disposition",
+    "reason",
+    "mc_usd",
+    "liq_usd",
+    "vol_1h_usd",
+    "pool_age_seconds",
+    "rank_score",
+    "provenance",
+    "thresholds_json",
+]
+
 _DISCOVERY_SOURCE_PRIORITY = {
     "WHALE": 5,
     "X": 4,
@@ -179,6 +197,15 @@ def render_decisions_csv(rows: list[dict[str, Any]]) -> str:
             "rationale": row.get("rationale"),
         }
         writer.writerow(["" if flat.get(col) is None else flat.get(col) for col in DECISION_LOG_COLUMNS])
+    return buf.getvalue()
+
+
+def render_discovery_csv(rows: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(DISCOVERY_TELEMETRY_COLUMNS)
+    for row in rows:
+        writer.writerow(["" if row.get(col) is None else row.get(col) for col in DISCOVERY_TELEMETRY_COLUMNS])
     return buf.getvalue()
 
 
@@ -1846,3 +1873,105 @@ class RepositoriesMixin:
                 "detail": r[5] or "",
                 "idempotency_key": r[6],
             }
+
+    # --- Bounded Discovery & Screening Telemetry ---
+    def log_discovery_events_batch(
+        self,
+        events: list[dict[str, Any]],
+        *,
+        max_rows: int = 5000,
+    ) -> None:
+        if not events:
+            return
+        now_iso = _now_dt().isoformat()
+        with self._lock:
+            for ev in events:
+                self._conn.execute(
+                    """
+                    INSERT INTO discovery_telemetry (
+                        timestamp_utc, mint, symbol, discovery_source, stage, disposition,
+                        reason, mc_usd, liq_usd, vol_1h_usd, pool_age_seconds, rank_score,
+                        provenance, thresholds_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        ev.get("timestamp_utc") or now_iso,
+                        ev["mint"],
+                        ev.get("symbol") or "",
+                        ev.get("discovery_source") or "UNKNOWN",
+                        ev["stage"],
+                        ev["disposition"],
+                        ev["reason"],
+                        ev.get("mc_usd"),
+                        ev.get("liq_usd"),
+                        ev.get("vol_1h_usd"),
+                        ev.get("pool_age_seconds"),
+                        ev.get("rank_score"),
+                        ev.get("provenance") or "",
+                        json.dumps(ev.get("thresholds") or {}),
+                    ],
+                )
+            # Bounded retention: prune oldest rows beyond max_rows
+            cnt_row = self._conn.execute("SELECT COUNT(*) FROM discovery_telemetry").fetchone()
+            total = int(cnt_row[0] or 0) if cnt_row else 0
+            if total > max_rows:
+                cutoff_row = self._conn.execute(
+                    "SELECT id FROM discovery_telemetry ORDER BY id DESC OFFSET ? LIMIT 1",
+                    [max_rows - 1],
+                ).fetchone()
+                if cutoff_row is not None:
+                    self._conn.execute("DELETE FROM discovery_telemetry WHERE id < ?", [int(cutoff_row[0])])
+
+    def get_discovery_telemetry(self, *, limit: int = 2000) -> list[dict[str, Any]]:
+        cols_sql = ", ".join(DISCOVERY_TELEMETRY_COLUMNS)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {cols_sql} FROM discovery_telemetry ORDER BY id DESC LIMIT ?",
+                [limit],
+            ).fetchall()
+            return [dict(zip(DISCOVERY_TELEMETRY_COLUMNS, r)) for r in rows]
+
+    def get_discovery_funnel_stats(self) -> dict[str, Any]:
+        with self._lock:
+            u_disc = self._conn.execute("SELECT COUNT(DISTINCT mint) FROM discovery_telemetry").fetchone()
+            u_obs_elig = self._conn.execute(
+                "SELECT COUNT(DISTINCT mint) FROM discovery_telemetry WHERE stage = 'OBSERVATION_FILTER' AND disposition = 'ADMITTED'"
+            ).fetchone()
+            u_wl = self._conn.execute("SELECT COUNT(*) FROM active_watchlist").fetchone()
+            u_ai = self._conn.execute(
+                "SELECT COUNT(DISTINCT mint) FROM decisions_log WHERE phase = 'ENTRY'"
+            ).fetchone()
+            u_app = self._conn.execute(
+                "SELECT COUNT(DISTINCT mint) FROM decisions_log WHERE phase = 'ENTRY' AND json_extract_string(scores_json, '$.approved') = 'true'"
+            ).fetchone()
+            u_traded = self._conn.execute(
+                "SELECT COUNT(DISTINCT mint) FROM trades WHERE side = 'BUY'"
+            ).fetchone()
+            rej_rows = self._conn.execute(
+                """
+                SELECT stage, disposition, reason, COUNT(DISTINCT mint) AS unique_mints, COUNT(*) AS total_events
+                FROM discovery_telemetry
+                WHERE disposition IN ('REJECTED', 'DEFERRED')
+                GROUP BY stage, disposition, reason
+                ORDER BY unique_mints DESC, total_events DESC
+                LIMIT 15
+                """
+            ).fetchall()
+        return {
+            "unique_mints_encountered": int(u_disc[0] or 0) if u_disc else 0,
+            "observation_eligible": int(u_obs_elig[0] or 0) if u_obs_elig else 0,
+            "tracked_candidates": int(u_wl[0] or 0) if u_wl else 0,
+            "ai_assessed_candidates": int(u_ai[0] or 0) if u_ai else 0,
+            "approved_entries": int(u_app[0] or 0) if u_app else 0,
+            "executed_trades": int(u_traded[0] or 0) if u_traded else 0,
+            "top_attrition_reasons": [
+                {
+                    "stage": r[0],
+                    "disposition": r[1],
+                    "reason": r[2],
+                    "unique_mints": int(r[3]),
+                    "total_events": int(r[4]),
+                }
+                for r in rej_rows
+            ],
+        }

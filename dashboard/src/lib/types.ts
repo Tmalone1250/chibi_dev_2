@@ -387,12 +387,36 @@ export interface CandlesResponse {
   trade_markers: TradeMarker[];
 }
 
+export interface DiscoveryFunnelStats {
+  unique_mints_encountered: number;
+  observation_eligible: number;
+  tracked_candidates: number;
+  ai_assessed_candidates: number;
+  approved_entries: number;
+  executed_trades: number;
+  top_attrition_reasons?: Array<{
+    stage: string;
+    disposition: string;
+    reason: string;
+    unique_mints: number;
+    total_events: number;
+  }>;
+  observation_config?: {
+    obs_min_mc_usd: number;
+    obs_max_mc_usd: number;
+    obs_min_liq_usd: number;
+    max_tracked_candidates: number;
+    ai_candidate_batch_size: number;
+  };
+}
+
 export interface TelemetryPayload {
   focus_state: FocusState;
   operating_mode?: OperatingMode;
   execution_mode: "paper" | "live" | string;
   hunting_lane: string;
   vampire_assessment_mode?: "DISABLED" | "ADVISORY" | "ENFORCED" | string;
+  discovery_funnel?: DiscoveryFunnelStats;
   pending_orders_count?: number;
   pending_proposals_count?: number;
   enabled_chart_strategies?: string[];

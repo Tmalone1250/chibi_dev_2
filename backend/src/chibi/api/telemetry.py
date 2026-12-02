@@ -216,6 +216,16 @@ def build_telemetry_router(
         ai_only_summary = db.get_closed_trades_summary(ai_only=True)
         pending_orders_count = len(db.list_conditional_orders(active_only=True, limit=100))
         pending_proposals_count = len(db.list_assisted_proposals(status="PENDING", limit=50))
+        discovery_funnel = {
+            **db.get_discovery_funnel_stats(),
+            "observation_config": {
+                "obs_min_mc_usd": cfg.OBSERVATION_MIN_MC_USD,
+                "obs_max_mc_usd": cfg.OBSERVATION_MAX_MC_USD,
+                "obs_min_liq_usd": cfg.OBSERVATION_MIN_LIQUIDITY_USD,
+                "max_tracked_candidates": cfg.MAX_TRACKED_CANDIDATES,
+                "ai_candidate_batch_size": cfg.AI_CANDIDATE_BATCH_SIZE,
+            },
+        }
 
         # Whale trades list (open whale positions prepended to closed whale trades)
         closed_whale = [t for t in recent_trades if str(t.get("strategy") or "").upper() == "WHALE_SCALP"]
@@ -309,6 +319,7 @@ def build_telemetry_router(
             "recent_trades": recent_trades,
             "closed_trades_summary": closed_summary,
             "ai_only_closed_trades_summary": ai_only_summary,
+            "discovery_funnel": discovery_funnel,
             "active_cooldowns": db.get_active_cooldowns(now=now_dt, vampire_mode=cfg.vampire_mode()),
             "updated_at": now_dt.isoformat(),
         }

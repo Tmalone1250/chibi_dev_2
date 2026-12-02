@@ -1,10 +1,11 @@
-"""Scanner node: 5-source discovery priority merge, lane filters, and 5-slot rotating watchlist."""
+"""Scanner node: unified multi-source discovery, broad observation screening, and dynamically ranked candidate queue."""
 
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
 import httpx
 
@@ -18,9 +19,85 @@ from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig
 from chibi.domain.models import CandidateToken
 from chibi.storage.database import AgentDatabase, utc_now
+from chibi.storage.memory_guard import prune_timestamped_cache
 from chibi.strategies.leg2_predictor import compute_leg2_score
 
 logger = logging.getLogger("chibi.engine.scanner")
+
+_INELIGIBLE_CACHE: dict[str, dict[str, Any]] = {}
+_INELIGIBLE_TTL_SECONDS = 180.0
+_INELIGIBLE_MAX_ENTRIES = 512
+
+
+def compute_candidate_rank_score(
+    cand: CandidateToken,
+    *,
+    prev_liq_usd: Optional[float] = None,
+    prev_mc_usd: Optional[float] = None,
+    is_new_discovery: bool = False,
+) -> float:
+    """Rank candidates by relative volume acceleration, momentum, buy pressure, liquidity growth & recency."""
+    # 1. Relative volume acceleration (5m annualized vs 1h)
+    vol_accel = (cand.volume_5m_usd * 12.0) / max(cand.volume_1h_usd, 1.0)
+    accel_pts = min(30.0, max(0.0, vol_accel * 10.0))
+
+    # 2. Price momentum (5m + 1h)
+    mom_5m = max(-10.0, min(20.0, cand.price_change_5m_pct * 0.8))
+    mom_1h = max(-5.0, min(15.0, cand.price_change_1h_pct * 0.15))
+
+    # 3. Buy/sell pressure
+    tot_5m = cand.buys_5m + cand.sells_5m
+    buy_ratio = (cand.buys_5m / tot_5m) if tot_5m > 0 else 0.5
+    pressure_pts = max(0.0, (buy_ratio - 0.35) * 40.0) if tot_5m >= 3 else 5.0
+
+    # 4. Liquidity depth & growth
+    liq_pts = min(12.0, (cand.liquidity_usd / 25_000.0) * 6.0)
+    liq_growth_pts = 0.0
+    if prev_liq_usd and prev_liq_usd > 0 and cand.liquidity_usd > prev_liq_usd:
+        liq_growth_pts = min(10.0, ((cand.liquidity_usd - prev_liq_usd) / prev_liq_usd) * 50.0)
+
+    # 5. Recency & material improvement bonus (prevents stale occupants from starving new discoveries)
+    recency_pts = 0.0
+    if cand.pair_age_seconds <= 3600.0:
+        recency_pts += 12.0
+    elif cand.pair_age_seconds <= 14400.0:
+        recency_pts += 6.0
+    if is_new_discovery:
+        recency_pts += 8.0
+    if prev_mc_usd and prev_mc_usd > 0 and cand.market_cap_usd > prev_mc_usd * 1.05:
+        recency_pts += 6.0
+
+    # 6. Source signal bonus (whale / X / boost)
+    signal_pts = 0.0
+    if cand.discovery_source in ("WHALE", "X"):
+        signal_pts += 10.0
+    elif cand.discovery_source == "GECKO_NEW_POOLS":
+        signal_pts += 6.0
+    if cand.boost_amount > 0:
+        signal_pts += min(6.0, cand.boost_amount / 100.0)
+
+    return round(max(0.0, accel_pts + mom_5m + mom_1h + pressure_pts + liq_pts + liq_growth_pts + recency_pts + signal_pts), 2)
+
+
+def screen_observation_candidate(
+    cand: CandidateToken,
+    *,
+    config: AgentConfig,
+) -> tuple[bool, str, str]:
+    """Screen a candidate against broad observation thresholds. Returns (admitted, disposition, reason)."""
+    if cand.market_cap_usd <= 0 and cand.liquidity_usd <= 0:
+        return False, "DEFERRED", "MISSING_MARKET_DATA"
+    if cand.market_cap_usd < config.OBSERVATION_MIN_MC_USD:
+        return False, "REJECTED", "MC_BELOW_MIN"
+    if cand.market_cap_usd > config.OBSERVATION_MAX_MC_USD:
+        return False, "REJECTED", "MC_ABOVE_MAX"
+    if cand.pair_age_seconds < config.OBSERVATION_MIN_POOL_AGE_SECONDS:
+        return False, "DEFERRED", "POOL_AGE_BELOW_MIN"
+    if cand.liquidity_usd < config.OBSERVATION_MIN_LIQUIDITY_USD:
+        return False, "REJECTED", "LIQUIDITY_BELOW_MIN"
+    if cand.volume_1h_usd < config.OBSERVATION_MIN_VOL_1H_USD:
+        return False, "DEFERRED", "VOLUME_BELOW_MIN"
+    return True, "ADMITTED", "OBSERVATION_ELIGIBLE"
 
 
 async def run_scanner_node(
@@ -32,8 +109,9 @@ async def run_scanner_node(
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
 ) -> dict[str, Any]:
-    """Discover candidates across 5 sources, filter by hunting lane, and refresh rotating watchlist."""
+    """Discover candidates across free-tier sources, screen broadly, and maintain a dynamically ranked queue."""
     now_dt = utc_now()
+    now_ts = now_dt.timestamp()
     st = db.get_state(now=now_dt)
 
     # Daily loss circuit breaker
@@ -54,12 +132,26 @@ async def run_scanner_node(
         if p.get("mint") and int(p.get("token_amount") or 0) > 0
     }
 
-    # 1. Pre-fetch stale & cooldown watchlist eviction
+    obs_thresholds = {
+        "obs_min_mc": config.OBSERVATION_MIN_MC_USD,
+        "obs_max_mc": config.OBSERVATION_MAX_MC_USD,
+        "obs_min_liq": config.OBSERVATION_MIN_LIQUIDITY_USD,
+        "obs_min_age_s": config.OBSERVATION_MIN_POOL_AGE_SECONDS,
+        "obs_min_vol_1h": config.OBSERVATION_MIN_VOL_1H_USD,
+        "max_tracked": config.MAX_TRACKED_CANDIDATES,
+    }
+    telemetry_events: list[dict[str, Any]] = []
+    ignore_vamp_cd = config.vampire_mode() != "ENFORCED"
+
+    # 1. Pre-fetch watchlist cleanup (open positions, active non-advisory cooldowns, stale timeout)
     existing_watchlist = db.get_watchlist()
     kept_watchlist: dict[str, dict[str, Any]] = {}
     for entry in existing_watchlist:
         mint = entry["mint"]
-        if mint in open_mints or db.is_on_cooldown(mint, now=now_dt):
+        if mint in open_mints:
+            db.remove_from_watchlist(mint)
+            continue
+        if db.is_on_cooldown(mint, now=now_dt, ignore_vampire_cooldowns=ignore_vamp_cd):
             db.remove_from_watchlist(mint)
             continue
         try:
@@ -88,16 +180,30 @@ async def run_scanner_node(
                 asset_id=mint,
                 reason=f"STALE_WATCH ({age_min:.1f}m)",
             )
+            telemetry_events.append(
+                {
+                    "mint": mint,
+                    "symbol": entry.get("symbol", ""),
+                    "discovery_source": entry.get("discovery_source", "UNKNOWN"),
+                    "stage": "TRACKED_QUEUE",
+                    "disposition": "DEFERRED",
+                    "reason": f"STALE_WATCH ({age_min:.1f}m)",
+                    "mc_usd": cand.get("market_cap_usd"),
+                    "liq_usd": liq,
+                    "provenance": "watchlist_timeout",
+                    "thresholds": obs_thresholds,
+                }
+            )
             continue
         kept_watchlist[mint] = entry
 
-    # 2. 5-Source Discovery Priority Merge
+    # 2. Unified Multi-Source Discovery Merge
     source_by_mint: dict[str, str] = {}
     ordered_mints: list[str] = []
 
     def _add_mints(mints_iter: list[str], source: str) -> None:
         for m in mints_iter:
-            if not m or m in open_mints:
+            if not m:
                 continue
             if m not in source_by_mint:
                 source_by_mint[m] = source
@@ -115,20 +221,67 @@ async def run_scanner_node(
     jup_meta_by_mint: dict[str, dict[str, Any]] = {t["mint"]: t for t in jup_tokens if t.get("mint")}
     _add_mints(list(jup_meta_by_mint.keys()), "JUPITER")
 
+    gecko_new_mints = await gecko.fetch_new_pools_mints(http_client)
+    _add_mints(gecko_new_mints, "GECKO_NEW_POOLS")
+
     gecko_mints = await gecko.fetch_trending_mints(http_client)
-    _add_mints(gecko_mints, "GECKO")
+    _add_mints(gecko_mints, "GECKO_TRENDING")
 
     dex_mints, boosts = await fetch_dexscreener_discovery_mints(http_client, config)
     _add_mints(dex_mints, "DEXSCREENER")
 
-    # Include kept watchlist mints in batch refresh
-    fetch_mints = list(dict.fromkeys([*kept_watchlist.keys(), *ordered_mints]))
+    # Prune bounded ineligible cache so we skip unchanged dead mints without burning provider calls
+    prune_timestamped_cache(
+        _INELIGIBLE_CACHE,
+        max_entries=_INELIGIBLE_MAX_ENTRIES,
+        ttl_seconds=_INELIGIBLE_TTL_SECONDS,
+        now=now_ts,
+    )
+
+    pre_filtered_mints: list[str] = []
+    for m in ordered_mints:
+        if m in open_mints:
+            if m not in _INELIGIBLE_CACHE:
+                _INELIGIBLE_CACHE[m] = {"fetched_at": now_ts, "reason": "ALREADY_OPEN_POSITION"}
+                telemetry_events.append(
+                    {
+                        "mint": m,
+                        "discovery_source": source_by_mint.get(m, "UNKNOWN"),
+                        "stage": "DISCOVERY",
+                        "disposition": "DEFERRED",
+                        "reason": "ALREADY_OPEN_POSITION",
+                        "provenance": "scanner_precheck",
+                        "thresholds": obs_thresholds,
+                    }
+                )
+            continue
+        if db.is_on_cooldown(m, now=now_dt, ignore_vampire_cooldowns=ignore_vamp_cd):
+            if m not in _INELIGIBLE_CACHE:
+                _INELIGIBLE_CACHE[m] = {"fetched_at": now_ts, "reason": "ACTIVE_COOLDOWN"}
+                telemetry_events.append(
+                    {
+                        "mint": m,
+                        "discovery_source": source_by_mint.get(m, "UNKNOWN"),
+                        "stage": "DISCOVERY",
+                        "disposition": "DEFERRED",
+                        "reason": "ACTIVE_COOLDOWN",
+                        "provenance": "scanner_precheck",
+                        "thresholds": obs_thresholds,
+                    }
+                )
+            continue
+        if m in _INELIGIBLE_CACHE and m not in kept_watchlist:
+            continue
+        pre_filtered_mints.append(m)
+
+    fetch_mints = list(dict.fromkeys([*kept_watchlist.keys(), *pre_filtered_mints]))
     if not fetch_mints:
+        if telemetry_events:
+            db.log_discovery_events_batch(telemetry_events, max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS)
         return {"raw_candidates": []}
 
     pairs = await fetch_dexscreener_pairs_batched(http_client, config, fetch_mints)
 
-    # Deduplicate keeping highest-liquidity Solana pool per mint
     best_pair_by_mint: dict[str, dict[str, Any]] = {}
     for p in pairs:
         if str(p.get("chainId") or "").lower() != "solana":
@@ -141,26 +294,50 @@ async def run_scanner_node(
         if prev is None or liq > float((prev.get("liquidity") or {}).get("usd") or 0.0):
             best_pair_by_mint[mint] = p
 
-    # Batch Jupiter enrichment for candidate mints
     if config.ENABLE_JUPITER_DISCOVERY and best_pair_by_mint:
         enriched = await jupiter.enrich_mints(http_client, list(best_pair_by_mint.keys()))
         jup_meta_by_mint.update(enriched)
 
-    # 3. Deterministic Hunting Lane Filtering
-    min_mc, max_mc, min_age_sec = config.lane_bounds()
-    eligible: dict[str, CandidateToken] = {}
-    now_ts = now_dt.timestamp()
-
-    ignore_vamp_cd = config.vampire_mode() != "ENFORCED"
-    for mint, pair in best_pair_by_mint.items():
-        if mint in open_mints or db.is_on_cooldown(mint, now=now_dt, ignore_vampire_cooldowns=ignore_vamp_cd):
+    # 3. Broad Observation Screening (separate from trade execution eligibility!)
+    eligible: dict[str, tuple[CandidateToken, float]] = {}
+    for mint in fetch_mints:
+        pair = best_pair_by_mint.get(mint)
+        src = source_by_mint.get(mint) or (kept_watchlist[mint].get("discovery_source") if mint in kept_watchlist else "DEXSCREENER")
+        if pair is None:
+            _INELIGIBLE_CACHE[mint] = {"fetched_at": now_ts, "reason": "MISSING_MARKET_DATA"}
+            telemetry_events.append(
+                {
+                    "mint": mint,
+                    "discovery_source": src,
+                    "stage": "OBSERVATION_FILTER",
+                    "disposition": "DEFERRED",
+                    "reason": "MISSING_MARKET_DATA",
+                    "provenance": "dexscreener_batch",
+                    "thresholds": obs_thresholds,
+                }
+            )
             continue
+
         jmeta = jup_meta_by_mint.get(mint)
         if jmeta and jmeta.get("is_sus") is True:
+            _INELIGIBLE_CACHE[mint] = {"fetched_at": now_ts, "reason": "SAFETY_JUPITER_IS_SUS"}
+            telemetry_events.append(
+                {
+                    "mint": mint,
+                    "symbol": str((pair.get("baseToken") or {}).get("symbol") or ""),
+                    "discovery_source": src,
+                    "stage": "SAFETY_GATE",
+                    "disposition": "REJECTED",
+                    "reason": "SAFETY_JUPITER_IS_SUS",
+                    "provenance": "jupiter_audit",
+                    "thresholds": obs_thresholds,
+                }
+            )
             continue
+
         cand = pair_to_candidate(
             pair,
-            discovery_source=source_by_mint.get(mint, "DEXSCREENER"),
+            discovery_source=src,
             boost_amount=boosts.get(mint, 0.0),
             now_ts=now_ts,
         )
@@ -169,25 +346,121 @@ async def run_scanner_node(
             cand.jup_is_sus = jmeta.get("is_sus")
             cand.jup_meta = jmeta
 
-        if not (min_mc <= cand.market_cap_usd <= max_mc):
-            continue
-        if cand.pair_age_seconds < min_age_sec:
-            continue
-        if cand.liquidity_usd < config.MIN_LIQUIDITY_USD:
-            continue
-        if cand.volume_1h_usd < config.MIN_VOL_1H_USD:
-            continue
-        eligible[mint] = cand
+        admitted, disp, reason = screen_observation_candidate(cand, config=config)
+        prev_entry = kept_watchlist.get(mint)
+        prev_cand = (prev_entry or {}).get("candidate") or {}
+        rank_score = compute_candidate_rank_score(
+            cand,
+            prev_liq_usd=prev_cand.get("liquidity_usd"),
+            prev_mc_usd=prev_cand.get("market_cap_usd"),
+            is_new_discovery=(prev_entry is None),
+        )
 
-    # 4. Refresh surviving watchlist entries & evict ineligible ones
-    active_mints: list[str] = []
-    for mint, entry in kept_watchlist.items():
-        cand = eligible.get(mint)
-        if cand is None:
-            db.remove_from_watchlist(mint)
+        if not admitted:
+            _INELIGIBLE_CACHE[mint] = {"fetched_at": now_ts, "reason": reason}
+            telemetry_events.append(
+                {
+                    "mint": mint,
+                    "symbol": cand.symbol,
+                    "discovery_source": src,
+                    "stage": "OBSERVATION_FILTER",
+                    "disposition": disp,
+                    "reason": reason,
+                    "mc_usd": cand.market_cap_usd,
+                    "liq_usd": cand.liquidity_usd,
+                    "vol_1h_usd": cand.volume_1h_usd,
+                    "pool_age_seconds": cand.pair_age_seconds,
+                    "rank_score": rank_score,
+                    "provenance": "dexscreener_pair",
+                    "thresholds": obs_thresholds,
+                }
+            )
             continue
-        peak_mc = max(float(entry.get("peak_mc") or 0.0), cand.market_cap_usd)
-        low_mc = min(float(entry.get("low_mc") or cand.market_cap_usd), cand.market_cap_usd)
+
+        eligible[mint] = (cand, rank_score)
+        if prev_entry is None:
+            telemetry_events.append(
+                {
+                    "mint": mint,
+                    "symbol": cand.symbol,
+                    "discovery_source": src,
+                    "stage": "OBSERVATION_FILTER",
+                    "disposition": "ADMITTED",
+                    "reason": "OBSERVATION_ELIGIBLE",
+                    "mc_usd": cand.market_cap_usd,
+                    "liq_usd": cand.liquidity_usd,
+                    "vol_1h_usd": cand.volume_1h_usd,
+                    "pool_age_seconds": cand.pair_age_seconds,
+                    "rank_score": rank_score,
+                    "provenance": "dexscreener_pair",
+                    "thresholds": obs_thresholds,
+                }
+            )
+
+    # 4. Dynamically re-rank ALL eligible candidates (both existing watchlist and new discoveries)
+    ranked_all = sorted(eligible.items(), key=lambda kv: kv[1][1], reverse=True)
+    max_tracked = max(1, int(config.MAX_TRACKED_CANDIDATES))
+    selected = ranked_all[:max_tracked]
+    deferred = ranked_all[max_tracked:]
+    selected_mints = {m for m, _ in selected}
+
+    # Evict watchlist occupants that dropped out of eligible or were reprioritized out by higher-ranked candidates
+    for mint, entry in kept_watchlist.items():
+        if mint not in eligible:
+            db.remove_from_watchlist(mint)
+            telemetry_events.append(
+                {
+                    "mint": mint,
+                    "symbol": entry.get("symbol", ""),
+                    "discovery_source": entry.get("discovery_source", "UNKNOWN"),
+                    "stage": "TRACKED_QUEUE",
+                    "disposition": "DEFERRED",
+                    "reason": "DROPPED_FROM_OBSERVATION",
+                    "provenance": "scanner_refresh",
+                    "thresholds": obs_thresholds,
+                }
+            )
+        elif mint not in selected_mints:
+            db.remove_from_watchlist(mint)
+            telemetry_events.append(
+                {
+                    "mint": mint,
+                    "symbol": entry.get("symbol", ""),
+                    "discovery_source": entry.get("discovery_source", "UNKNOWN"),
+                    "stage": "TRACKED_QUEUE",
+                    "disposition": "DEFERRED",
+                    "reason": "REPRIORITIZED_OUT",
+                    "provenance": "dynamic_ranking",
+                    "thresholds": obs_thresholds,
+                }
+            )
+
+    for mint, (cand, rscore) in deferred:
+        telemetry_events.append(
+            {
+                "mint": mint,
+                "symbol": cand.symbol,
+                "discovery_source": cand.discovery_source,
+                "stage": "TRACKED_QUEUE",
+                "disposition": "DEFERRED",
+                "reason": "TRACKING_CAPACITY_DEFERRED",
+                "mc_usd": cand.market_cap_usd,
+                "liq_usd": cand.liquidity_usd,
+                "vol_1h_usd": cand.volume_1h_usd,
+                "pool_age_seconds": cand.pair_age_seconds,
+                "rank_score": rscore,
+                "provenance": "dynamic_ranking",
+                "thresholds": obs_thresholds,
+            }
+        )
+
+    # 5. Upsert top MAX_TRACKED_CANDIDATES into active_watchlist in ranked order
+    raw_candidates_out: list[dict[str, Any]] = []
+    for mint, (cand, rscore) in selected:
+        prev_entry = kept_watchlist.get(mint)
+        peak_mc = max(float((prev_entry or {}).get("peak_mc") or 0.0), cand.market_cap_usd)
+        low_mc = min(float((prev_entry or {}).get("low_mc") or cand.market_cap_usd), cand.market_cap_usd)
+        entry_liq = float((prev_entry or {}).get("entry_liquidity_usd") or cand.liquidity_usd)
         leg2 = compute_leg2_score(
             buys_5m=cand.buys_5m,
             sells_5m=cand.sells_5m,
@@ -197,76 +470,42 @@ async def run_scanner_node(
             price_change_1h_pct=cand.price_change_1h_pct,
             market_cap_usd=cand.market_cap_usd,
             liquidity_usd=cand.liquidity_usd,
-            entry_liquidity_usd=float(entry.get("entry_liquidity_usd") or cand.liquidity_usd),
+            entry_liquidity_usd=entry_liq,
             tracked_peak_mc=peak_mc,
             tracked_low_mc=low_mc,
         )
         db.upsert_watchlist_entry(
             {
-                **entry,
-                "symbol": cand.symbol,
-                "pair_address": cand.pair_address,
-                "dex_id": cand.dex_id,
-                "peak_mc": peak_mc,
-                "low_mc": low_mc,
-                "leg2_score": leg2.score,
-                "leg2_breakdown": leg2.model_dump(),
-                "discovery_source": cand.discovery_source,
-                "jup_organic_score": cand.jup_organic_score,
-                "jup_meta": cand.jup_meta,
-                "candidate": cand.model_dump(),
-            }
-        )
-        active_mints.append(mint)
-
-    # 5. Backfill open watchlist slots up to MAX_WATCH_BATCH (5)
-    ranked_new = sorted(
-        (c for m, c in eligible.items() if m not in active_mints),
-        key=lambda c: (c.volume_1h_usd, c.boost_amount),
-        reverse=True,
-    )
-    for cand in ranked_new:
-        if len(active_mints) >= config.MAX_WATCH_BATCH:
-            break
-        leg2 = compute_leg2_score(
-            buys_5m=cand.buys_5m,
-            sells_5m=cand.sells_5m,
-            vol_5m_usd=cand.volume_5m_usd,
-            vol_1h_usd=cand.volume_1h_usd,
-            price_change_5m_pct=cand.price_change_5m_pct,
-            price_change_1h_pct=cand.price_change_1h_pct,
-            market_cap_usd=cand.market_cap_usd,
-            liquidity_usd=cand.liquidity_usd,
-            entry_liquidity_usd=cand.liquidity_usd,
-        )
-        db.upsert_watchlist_entry(
-            {
+                **(prev_entry or {}),
                 "mint": cand.mint,
                 "symbol": cand.symbol,
                 "pair_address": cand.pair_address,
                 "dex_id": cand.dex_id,
-                "added_at": now_dt.isoformat(),
-                "safety_passed": False,
-                "entry_liquidity_usd": cand.liquidity_usd,
-                "peak_mc": cand.market_cap_usd,
-                "low_mc": cand.market_cap_usd,
+                "added_at": (prev_entry or {}).get("added_at") or now_dt.isoformat(),
+                "safety_passed": bool((prev_entry or {}).get("safety_passed", False)),
+                "entry_liquidity_usd": entry_liq,
+                "peak_mc": peak_mc,
+                "low_mc": low_mc,
                 "leg2_score": leg2.score,
-                "leg2_breakdown": leg2.model_dump(),
+                "leg2_breakdown": {**leg2.model_dump(), "rank_score": rscore},
                 "discovery_source": cand.discovery_source,
                 "jup_organic_score": cand.jup_organic_score,
                 "jup_meta": cand.jup_meta,
                 "candidate": cand.model_dump(),
             }
         )
-        active_mints.append(cand.mint)
+        raw_candidates_out.append({**cand.model_dump(), "_rank_score": rscore})
+
+    if telemetry_events:
+        db.log_discovery_events_batch(telemetry_events, max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS)
 
     watchlist_now = db.get_watchlist()
     logger.info(
-        "[Scanner] fetched=%d pairs=%d eligible=%d watchlist=%d (%s)",
+        "[Scanner] unified_discovered=%d fetched=%d pairs=%d obs_eligible=%d tracked=%d",
+        len(ordered_mints),
         len(fetch_mints),
         len(best_pair_by_mint),
         len(eligible),
         len(watchlist_now),
-        ", ".join(f"${w['symbol']}" for w in watchlist_now) or "empty",
     )
-    return {"raw_candidates": [w["candidate"] for w in watchlist_now if w.get("candidate")]}
+    return {"raw_candidates": raw_candidates_out}
