@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import datetime, timezone
@@ -454,8 +455,9 @@ async def run_scanner_node(
             }
         )
 
-    # 5. Upsert top MAX_TRACKED_CANDIDATES into active_watchlist in ranked order
+    # 5. Upsert top MAX_TRACKED_CANDIDATES into active_watchlist in a single batched transaction
     raw_candidates_out: list[dict[str, Any]] = []
+    batch_entries: list[dict[str, Any]] = []
     for mint, (cand, rscore) in selected:
         prev_entry = kept_watchlist.get(mint)
         peak_mc = max(float((prev_entry or {}).get("peak_mc") or 0.0), cand.market_cap_usd)
@@ -474,7 +476,7 @@ async def run_scanner_node(
             tracked_peak_mc=peak_mc,
             tracked_low_mc=low_mc,
         )
-        db.upsert_watchlist_entry(
+        batch_entries.append(
             {
                 **(prev_entry or {}),
                 "mint": cand.mint,
@@ -496,10 +498,17 @@ async def run_scanner_node(
         )
         raw_candidates_out.append({**cand.model_dump(), "_rank_score": rscore})
 
-    if telemetry_events:
-        db.log_discovery_events_batch(telemetry_events, max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS)
+    if batch_entries:
+        await asyncio.to_thread(db.upsert_watchlist_entries_batch, batch_entries)
 
-    watchlist_now = db.get_watchlist()
+    if telemetry_events:
+        await asyncio.to_thread(
+            db.log_discovery_events_batch,
+            telemetry_events,
+            max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS,
+        )
+
+    watchlist_now = await asyncio.to_thread(db.get_watchlist)
     logger.info(
         "[Scanner] unified_discovered=%d fetched=%d pairs=%d obs_eligible=%d tracked=%d",
         len(ordered_mints),

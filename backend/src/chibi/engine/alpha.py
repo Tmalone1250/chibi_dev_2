@@ -652,7 +652,7 @@ async def run_alpha_node(
         ohlcv_last_ok_at = now_ts
         ohlcv_source = "unavailable"
 
-        if cand.pair_address:
+        if cand.pair_address and not gecko.is_backoff_active(now_ts):
             res5 = await gecko.fetch_ohlcv(http_client, cand.pair_address, aggregate=5, limit=30)
             ok5, _ = evaluate_ohlcv_provenance(
                 res5, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts

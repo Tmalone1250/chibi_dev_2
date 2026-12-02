@@ -827,109 +827,126 @@ class RepositoriesMixin:
             ]
 
     # --- Active Watchlist ---
+    def _upsert_watchlist_entry_locked(self, entry: dict[str, Any]) -> None:
+        existing = self._conn.execute(
+            """
+            SELECT pair_address, dex_id, peak_mc, low_mc, discovery_source,
+                   safety_passed, safety_checked_at, added_at, entry_liquidity_usd, vamp_strikes
+            FROM active_watchlist WHERE mint = ?
+            """,
+            [entry["mint"]],
+        ).fetchone()
+
+        cand = entry.get("candidate") or {}
+        mc = float(cand.get("market_cap_usd") or 0.0)
+        liq = float(cand.get("liquidity_usd") or 0.0)
+        new_source = str(entry.get("discovery_source") or "DEXSCREENER").upper()
+
+        if existing is not None:
+            ex_pair, ex_dex, ex_peak, ex_low, ex_src, ex_safe, ex_safe_at, ex_added, ex_liq, ex_vamp = existing
+            pair_address = ex_pair if ex_pair else (entry.get("pair_address") or "")
+            dex_id = ex_dex if ex_dex else entry.get("dex_id")
+            peak_mc = max(float(ex_peak or 0.0), mc)
+            if float(ex_low or 0.0) > 0 and mc > 0:
+                low_mc = min(float(ex_low), mc)
+            else:
+                low_mc = float(ex_low or 0.0) or mc
+            ex_prio = _DISCOVERY_SOURCE_PRIORITY.get(str(ex_src or "").upper(), 0)
+            new_prio = _DISCOVERY_SOURCE_PRIORITY.get(new_source, 0)
+            discovery_source = new_source if new_prio >= ex_prio else str(ex_src)
+            safety_passed = bool(entry["safety_passed"]) if "safety_passed" in entry else bool(ex_safe)
+            safety_checked_at = entry.get("safety_checked_at") or ex_safe_at
+            added_at = ex_added
+            entry_liq = float(ex_liq or 0.0) or liq
+            vamp_strikes = int(entry["vamp_strikes"]) if "vamp_strikes" in entry else int(ex_vamp or 0)
+        else:
+            pair_address = entry.get("pair_address") or ""
+            dex_id = entry.get("dex_id")
+            peak_mc = max(float(entry.get("peak_mc") or 0.0), mc)
+            low_mc = float(entry.get("low_mc") or 0.0) or mc
+            discovery_source = new_source
+            safety_passed = bool(entry.get("safety_passed", False))
+            safety_checked_at = entry.get("safety_checked_at")
+            added_at = entry.get("added_at") or _now_dt().isoformat()
+            entry_liq = float(entry.get("entry_liquidity_usd") or 0.0) or liq
+            vamp_strikes = int(entry.get("vamp_strikes") or 0)
+
+        self._conn.execute(
+            """
+            INSERT INTO active_watchlist (
+                mint, symbol, pair_address, dex_id, added_at, safety_passed, safety_checked_at,
+                entry_liquidity_usd, peak_mc, low_mc, leg2_score, leg2_breakdown_json,
+                vamp_strikes, rsi_5m, setup_type, scalper_eligible, dist_from_1h_high_pct,
+                discovery_source, jup_organic_score, jup_meta_json,
+                last_evaluated_at, latest_scores_json, candidate_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (mint) DO UPDATE SET
+                symbol = excluded.symbol,
+                pair_address = excluded.pair_address,
+                dex_id = excluded.dex_id,
+                safety_passed = excluded.safety_passed,
+                safety_checked_at = excluded.safety_checked_at,
+                entry_liquidity_usd = excluded.entry_liquidity_usd,
+                peak_mc = excluded.peak_mc,
+                low_mc = excluded.low_mc,
+                leg2_score = excluded.leg2_score,
+                leg2_breakdown_json = excluded.leg2_breakdown_json,
+                vamp_strikes = excluded.vamp_strikes,
+                rsi_5m = excluded.rsi_5m,
+                setup_type = excluded.setup_type,
+                scalper_eligible = excluded.scalper_eligible,
+                dist_from_1h_high_pct = excluded.dist_from_1h_high_pct,
+                discovery_source = excluded.discovery_source,
+                jup_organic_score = excluded.jup_organic_score,
+                jup_meta_json = excluded.jup_meta_json,
+                last_evaluated_at = excluded.last_evaluated_at,
+                latest_scores_json = excluded.latest_scores_json,
+                candidate_json = excluded.candidate_json
+            """,
+            [
+                entry["mint"],
+                entry.get("symbol", ""),
+                pair_address,
+                dex_id,
+                added_at,
+                safety_passed,
+                safety_checked_at,
+                entry_liq,
+                peak_mc,
+                low_mc,
+                float(entry.get("leg2_score") or 0.0),
+                json.dumps(entry["leg2_breakdown"]) if entry.get("leg2_breakdown") is not None else None,
+                vamp_strikes,
+                entry.get("rsi_5m"),
+                entry.get("setup_type") or "NONE",
+                bool(entry.get("scalper_eligible", False)),
+                entry.get("dist_from_1h_high_pct"),
+                discovery_source,
+                entry.get("jup_organic_score"),
+                json.dumps(entry["jup_meta"]) if entry.get("jup_meta") is not None else None,
+                entry.get("last_evaluated_at"),
+                json.dumps(entry["latest_scores"]) if entry.get("latest_scores") is not None else None,
+                json.dumps(cand),
+            ],
+        )
+
     def upsert_watchlist_entry(self, entry: dict[str, Any]) -> None:
         with self._lock:
-            existing = self._conn.execute(
-                """
-                SELECT pair_address, dex_id, peak_mc, low_mc, discovery_source,
-                       safety_passed, safety_checked_at, added_at, entry_liquidity_usd, vamp_strikes
-                FROM active_watchlist WHERE mint = ?
-                """,
-                [entry["mint"]],
-            ).fetchone()
+            self._upsert_watchlist_entry_locked(entry)
 
-            cand = entry.get("candidate") or {}
-            mc = float(cand.get("market_cap_usd") or 0.0)
-            liq = float(cand.get("liquidity_usd") or 0.0)
-            new_source = str(entry.get("discovery_source") or "DEXSCREENER").upper()
-
-            if existing is not None:
-                ex_pair, ex_dex, ex_peak, ex_low, ex_src, ex_safe, ex_safe_at, ex_added, ex_liq, ex_vamp = existing
-                pair_address = ex_pair if ex_pair else (entry.get("pair_address") or "")
-                dex_id = ex_dex if ex_dex else entry.get("dex_id")
-                peak_mc = max(float(ex_peak or 0.0), mc)
-                if float(ex_low or 0.0) > 0 and mc > 0:
-                    low_mc = min(float(ex_low), mc)
-                else:
-                    low_mc = float(ex_low or 0.0) or mc
-                ex_prio = _DISCOVERY_SOURCE_PRIORITY.get(str(ex_src or "").upper(), 0)
-                new_prio = _DISCOVERY_SOURCE_PRIORITY.get(new_source, 0)
-                discovery_source = new_source if new_prio >= ex_prio else str(ex_src)
-                safety_passed = bool(entry["safety_passed"]) if "safety_passed" in entry else bool(ex_safe)
-                safety_checked_at = entry.get("safety_checked_at") or ex_safe_at
-                added_at = ex_added
-                entry_liq = float(ex_liq or 0.0) or liq
-                vamp_strikes = int(entry["vamp_strikes"]) if "vamp_strikes" in entry else int(ex_vamp or 0)
-            else:
-                pair_address = entry.get("pair_address") or ""
-                dex_id = entry.get("dex_id")
-                peak_mc = max(float(entry.get("peak_mc") or 0.0), mc)
-                low_mc = float(entry.get("low_mc") or 0.0) or mc
-                discovery_source = new_source
-                safety_passed = bool(entry.get("safety_passed", False))
-                safety_checked_at = entry.get("safety_checked_at")
-                added_at = entry.get("added_at") or _now_dt().isoformat()
-                entry_liq = float(entry.get("entry_liquidity_usd") or 0.0) or liq
-                vamp_strikes = int(entry.get("vamp_strikes") or 0)
-
-            self._conn.execute(
-                """
-                INSERT INTO active_watchlist (
-                    mint, symbol, pair_address, dex_id, added_at, safety_passed, safety_checked_at,
-                    entry_liquidity_usd, peak_mc, low_mc, leg2_score, leg2_breakdown_json,
-                    vamp_strikes, rsi_5m, setup_type, scalper_eligible, dist_from_1h_high_pct,
-                    discovery_source, jup_organic_score, jup_meta_json,
-                    last_evaluated_at, latest_scores_json, candidate_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (mint) DO UPDATE SET
-                    symbol = excluded.symbol,
-                    pair_address = excluded.pair_address,
-                    dex_id = excluded.dex_id,
-                    safety_passed = excluded.safety_passed,
-                    safety_checked_at = excluded.safety_checked_at,
-                    entry_liquidity_usd = excluded.entry_liquidity_usd,
-                    peak_mc = excluded.peak_mc,
-                    low_mc = excluded.low_mc,
-                    leg2_score = excluded.leg2_score,
-                    leg2_breakdown_json = excluded.leg2_breakdown_json,
-                    vamp_strikes = excluded.vamp_strikes,
-                    rsi_5m = excluded.rsi_5m,
-                    setup_type = excluded.setup_type,
-                    scalper_eligible = excluded.scalper_eligible,
-                    dist_from_1h_high_pct = excluded.dist_from_1h_high_pct,
-                    discovery_source = excluded.discovery_source,
-                    jup_organic_score = excluded.jup_organic_score,
-                    jup_meta_json = excluded.jup_meta_json,
-                    last_evaluated_at = excluded.last_evaluated_at,
-                    latest_scores_json = excluded.latest_scores_json,
-                    candidate_json = excluded.candidate_json
-                """,
-                [
-                    entry["mint"],
-                    entry.get("symbol", ""),
-                    pair_address,
-                    dex_id,
-                    added_at,
-                    safety_passed,
-                    safety_checked_at,
-                    entry_liq,
-                    peak_mc,
-                    low_mc,
-                    float(entry.get("leg2_score") or 0.0),
-                    json.dumps(entry["leg2_breakdown"]) if entry.get("leg2_breakdown") is not None else None,
-                    vamp_strikes,
-                    entry.get("rsi_5m"),
-                    entry.get("setup_type") or "NONE",
-                    bool(entry.get("scalper_eligible", False)),
-                    entry.get("dist_from_1h_high_pct"),
-                    discovery_source,
-                    entry.get("jup_organic_score"),
-                    json.dumps(entry["jup_meta"]) if entry.get("jup_meta") is not None else None,
-                    entry.get("last_evaluated_at"),
-                    json.dumps(entry["latest_scores"]) if entry.get("latest_scores") is not None else None,
-                    json.dumps(cand),
-                ],
-            )
+    def upsert_watchlist_entries_batch(self, entries: list[dict[str, Any]]) -> None:
+        """Upsert multiple watchlist rows in a single DuckDB transaction."""
+        if not entries:
+            return
+        with self._lock:
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                for entry in entries:
+                    self._upsert_watchlist_entry_locked(entry)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
 
     def remove_from_watchlist(self, mint: str) -> None:
         with self._lock:
