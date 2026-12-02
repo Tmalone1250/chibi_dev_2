@@ -72,4 +72,11 @@ def build_exports_router(db: AgentDatabase) -> APIRouter:
             headers={"Content-Disposition": 'attachment; filename="chibi_discovery_telemetry.csv"'},
         )
 
+    @router.get("/api/export/closed-trades")
+    def export_closed_trades_page(
+        limit: int = Query(default=500, ge=1, le=5000),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict:
+        return db.get_closed_trades_page(limit=limit, offset=offset)
+
     return router

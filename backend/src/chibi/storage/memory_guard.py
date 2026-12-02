@@ -10,7 +10,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from chibi.storage.archiver import archive_decisions_rows
+from chibi.storage.archiver import archive_actions_rows, archive_decisions_rows
+from chibi.storage.repositories import ACTION_LOG_COLUMNS
 
 logger = logging.getLogger("chibi.memory_guard")
 
@@ -79,6 +80,7 @@ def prune_duckdb_tables(
     cutoff_48h = (now_dt - timedelta(hours=48)).isoformat()
     stats: dict[str, int] = {}
     to_archive_decisions: list[dict[str, Any]] = []
+    to_archive_actions: list[dict[str, Any]] = []
 
     with db._lock:
         conn = db._conn
@@ -148,6 +150,22 @@ def prune_duckdb_tables(
             )
             """
         )
+        if archive_dir:
+            action_cols_sql = ", ".join(ACTION_LOG_COLUMNS)
+            old_action_rows = conn.execute(
+                f"""
+                SELECT {action_cols_sql}
+                FROM action_log
+                WHERE id NOT IN (
+                    SELECT id FROM action_log
+                    ORDER BY id DESC
+                    LIMIT 20000
+                )
+                ORDER BY id ASC
+                """
+            ).fetchall()
+            for r in old_action_rows:
+                to_archive_actions.append(dict(zip(ACTION_LOG_COLUMNS, r)))
         conn.execute(
             """
             DELETE FROM action_log
@@ -166,6 +184,13 @@ def prune_duckdb_tables(
             )
         except Exception as exc:
             logger.warning("Failed archiving pruned decisions: %s", exc)
+    if archive_dir and to_archive_actions:
+        try:
+            stats["archived_actions"] = archive_actions_rows(
+                to_archive_actions, archive_dir=archive_dir
+            )
+        except Exception as exc:
+            logger.warning("Failed archiving pruned actions: %s", exc)
     return stats
 
 

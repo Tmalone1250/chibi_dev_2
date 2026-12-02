@@ -1,0 +1,65 @@
+{
+  "generated_at_utc": "2026-12-02T13:08:52.666616+00:00",
+  "reporting_window": {
+    "decisions_earliest": "2026-12-02T01:32:38.467656+00:00",
+    "decisions_latest": "2026-12-02T13:08:29.951255+00:00",
+    "trades_earliest": "2026-12-02T00:32:33.886992+00:00",
+    "trades_latest": "2026-12-02T12:14:26.650894+00:00"
+  },
+  "decisions_and_assessments": {
+    "total_evaluation_events": 10665,
+    "unique_mints_evaluated": 559,
+    "unique_assessment_ids": 4735,
+    "total_assessment_versions": 5055,
+    "independent_fresh_assessments": 4434,
+    "conflicted_assessments": 461,
+    "buy_recommendations": 596,
+    "buy_recommendation_rate": 0.0559,
+    "qualifying_buys": 9,
+    "qualifying_buy_rate": 0.0008,
+    "execution_attempts": 9,
+    "executed_entries": 9,
+    "execution_conversion_from_qualifying": 1.0,
+    "blocked_entries": 9409
+  },
+  "closed_trade_performance": {
+    "total_closed_trades": 14,
+    "known_net_pnl_trades": 14,
+    "unknown_net_pnl_trades": 0,
+    "wins": 6,
+    "losses": 8,
+    "win_rate": 0.4286,
+    "net_pnl_sol": 0.049357,
+    "gross_profit_sol": 0.154308,
+    "gross_loss_sol": 0.104951,
+    "profit_factor": 1.4703,
+    "expectancy_sol": 0.003525,
+    "avg_hold_seconds": 433.9
+  },
+  "configuration_cohorts": [
+    {
+      "config_id": "UNKNOWN_HISTORICAL",
+      "deployment_revision": "UNKNOWN",
+      "execution_mode": null,
+      "entry_mode": null,
+      "model_id": null,
+      "trade_size_sol": null,
+      "min_confidence": null,
+      "min_liquidity_usd": null,
+      "first_seen_at": "2026-12-02T13:04:50.405352+00:00",
+      "last_seen_at": "2026-12-02T13:04:50.405352+00:00"
+    },
+    {
+      "config_id": "b9b7c65e5ab12572",
+      "deployment_revision": "72fd70e",
+      "execution_mode": "paper",
+      "entry_mode": "GEMINI_AUTONOMOUS_ENTRY",
+      "model_id": null,
+      "trade_size_sol": null,
+      "min_confidence": 0.65,
+      "min_liquidity_usd": 10000.0,
+      "first_seen_at": "2026-12-02T13:07:33.554594+00:00",
+      "last_seen_at": "2026-12-02T13:08:42.545253+00:00"
+    }
+  ]
+}

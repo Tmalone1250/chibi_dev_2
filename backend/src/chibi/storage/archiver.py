@@ -8,9 +8,50 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from chibi.storage.repositories import DECISION_LOG_COLUMNS
+from chibi.storage.repositories import ACTION_LOG_COLUMNS, DECISION_LOG_COLUMNS, DISCOVERY_TELEMETRY_COLUMNS
 
 logger = logging.getLogger("chibi.storage.archiver")
+
+
+def _append_spool_rows(
+    dataset: str,
+    rows: list[dict[str, Any]],
+    *,
+    archive_dir: str | Path,
+) -> int:
+    """Append pruned telemetry rows to an append-only JSONL spool for lossless Parquet compaction."""
+    if not rows:
+        return 0
+    spool_dir = Path(archive_dir) / "spool" / dataset
+    spool_dir.mkdir(parents=True, exist_ok=True)
+    spool_file = spool_dir / "pending.jsonl"
+    with spool_file.open("a", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, separators=(",", ":"), default=str) + "\n")
+    logger.info("[Archiver] Spooled %d %s record(s) to %s", len(rows), dataset, spool_file)
+    return len(rows)
+
+
+def archive_actions_rows(rows: list[dict[str, Any]], *, archive_dir: str | Path) -> int:
+    """Losslessly spool pruned action_log rows before DuckDB deletion."""
+    if not rows:
+        return 0
+    normalized = [
+        {col: row.get(col) for col in ACTION_LOG_COLUMNS}
+        for row in rows
+    ]
+    return _append_spool_rows("actions", normalized, archive_dir=archive_dir)
+
+
+def archive_discovery_rows(rows: list[dict[str, Any]], *, archive_dir: str | Path) -> int:
+    """Losslessly spool pruned discovery_telemetry rows before DuckDB deletion."""
+    if not rows:
+        return 0
+    normalized = [
+        {col: row.get(col) for col in DISCOVERY_TELEMETRY_COLUMNS}
+        for row in rows
+    ]
+    return _append_spool_rows("discovery_telemetry", normalized, archive_dir=archive_dir)
 
 
 def _decision_record_key(row: dict[str, Any]) -> str:
@@ -97,12 +138,14 @@ def archive_decisions_rows(rows: list[dict[str, Any]], *, archive_dir: str | Pat
             seen = set()
 
     new_rows: list[tuple[str, dict[str, Any]]] = []
+    flat_rows: list[dict[str, Any]] = []
     for row in rows:
         key = _decision_record_key(row)
         if key in seen:
             continue
         seen.add(key)
         new_rows.append((key, row))
+        flat_rows.append(_flatten_decision_row(row))
 
     if not new_rows:
         return 0
@@ -116,11 +159,11 @@ def archive_decisions_rows(rows: list[dict[str, Any]], *, archive_dir: str | Pat
         writer = csv.writer(cfh)
         if write_header:
             writer.writerow(DECISION_LOG_COLUMNS)
-        for key, row in new_rows:
+        for (key, row), flat in zip(new_rows, flat_rows):
             jfh.write(json.dumps({"record_key": key, **row}, separators=(",", ":")) + "\n")
-            flat = _flatten_decision_row(row)
             writer.writerow(["" if flat.get(col) is None else flat.get(col) for col in DECISION_LOG_COLUMNS])
             ifh.write(f"{key}\n")
 
+    _append_spool_rows("decisions", flat_rows, archive_dir=out_dir)
     logger.info("[Archiver] Archived %d decision record(s) to %s", len(new_rows), out_dir)
     return len(new_rows)

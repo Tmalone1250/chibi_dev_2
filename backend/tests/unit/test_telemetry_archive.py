@@ -15,6 +15,9 @@ import pytest
 from chibi.storage.telemetry_archive import (
     ArchiveLockError,
     _atomic_write_text,
+    export_parquet_to_csv,
+    migrate_legacy_to_parquet,
+    read_parquet_partition,
     run_archive_cycle,
 )
 
@@ -162,9 +165,10 @@ def test_idempotent_incremental_schema_evolution_and_lifecycle_updates(tmp_path:
         assert m3["datasets"]["closed_trades"]["total_archived_records"] == 1
         assert m3["datasets"]["closed_trades"]["last_run_updated"] == 1
 
-        # Verify preserved old row 101 still exists in CSV with empty new_schema_col
-        with (archive_dir / "chibi_discovery_telemetry.csv").open("r", encoding="utf-8") as fh:
-            rows = list(csv.DictReader(fh))
+        # Verify preserved old row 101 still exists in Parquet partition with empty new_schema_col
+        part_path = archive_dir / "parquet" / "discovery_telemetry" / "date=2026-12-01" / "part-000.parquet"
+        assert part_path.exists()
+        _, rows = read_parquet_partition(part_path)
         assert [r["id"] for r in rows] == ["101", "102", "103"]
         assert rows[0]["new_schema_col"] == ""
         assert rows[2]["new_schema_col"] == "v2"
@@ -176,12 +180,13 @@ def test_failed_export_and_retention_gap_detection(tmp_path: Path) -> None:
 
     with httpx.Client(transport=_make_mock_transport(state)) as client:
         run_archive_cycle(archive_dir=archive_dir, http_client=client)
-        orig_bytes = (archive_dir / "chibi_discovery_telemetry.csv").read_bytes()
+        part_path = archive_dir / "parquet" / "discovery_telemetry" / "date=2026-12-01" / "part-000.parquet"
+        orig_bytes = part_path.read_bytes()
 
         # Malformed CSV fails safely without touching existing archive
         state["malformed_discovery"] = True
         m_fail = run_archive_cycle(archive_dir=archive_dir, http_client=client)
-        assert (archive_dir / "chibi_discovery_telemetry.csv").read_bytes() == orig_bytes
+        assert part_path.read_bytes() == orig_bytes
         assert m_fail["datasets"]["discovery_telemetry"]["last_error"] is not None
         assert len(m_fail["export_failures"]) == 1
 
@@ -218,3 +223,97 @@ def test_interrupted_write_and_overlapping_lock(tmp_path: Path) -> None:
                 run_archive_cycle(archive_dir=archive_dir)
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def test_legacy_migration_spool_draining_and_partition_isolation(tmp_path: Path) -> None:
+    archive_dir = tmp_path / "telemetry_archive"
+    archive_dir.mkdir(parents=True)
+    spool_dir = tmp_path / "spool"
+
+    # Seed legacy CSV + legacy decisions_archive.jsonl across two days
+    (archive_dir / "chibi_discovery_telemetry.csv").write_text(
+        _csv_bytes(
+            ["id", "timestamp_utc", "mint", "symbol", "stage", "disposition", "reason"],
+            [
+                ["1", "2026-12-01T10:00:00+00:00", "Mint1", "M1", "DISCOVERY", "OBSERVED", "NEW_MINT"],
+                ["2", "2026-12-02T01:00:00+00:00", "Mint2", "M2", "DISCOVERY", "OBSERVED", "NEW_MINT"],
+            ],
+        ),
+        encoding="utf-8",
+    )
+    (archive_dir / "chibi_decisions.csv").write_text(
+        _csv_bytes(
+            ["timestamp", "mint", "symbol", "phase", "action", "confidence", "assessment_id", "rationale"],
+            [
+                ["2026-12-01T10:05:00+00:00", "Mint1", "M1", "ENTRY", "BUY", "0.80", "aid-1", "csv row"],
+            ],
+        ),
+        encoding="utf-8",
+    )
+    legacy_jsonl = tmp_path / "decisions_archive.jsonl"
+    legacy_jsonl.write_text(
+        json.dumps(
+            {
+                "record_key": "aid-2",
+                "timestamp": "2026-12-01T11:00:00+00:00",
+                "mint": "Mint1",
+                "symbol": "M1",
+                "phase": "EXIT",
+                "action": "SELL",
+                "confidence": 0.9,
+                "scores": {"assessment_id": "aid-2", "approved": True},
+                "rationale": "jsonl row",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    report = migrate_legacy_to_parquet(
+        archive_dir=archive_dir,
+        legacy_decisions_jsonl=legacy_jsonl,
+    )
+    assert report["discovery_telemetry"]["parquet_rows"] == 2
+    assert report["decisions"]["parquet_rows"] == 2
+
+    day1_disc = archive_dir / "parquet" / "discovery_telemetry" / "date=2026-12-01" / "part-000.parquet"
+    day2_disc = archive_dir / "parquet" / "discovery_telemetry" / "date=2026-12-02" / "part-000.parquet"
+    assert day1_disc.exists() and day2_disc.exists()
+    day1_mtime = day1_disc.stat().st_mtime_ns
+
+    # Spool an extra pruned discovery row for 2026-12-02 and run an API cycle
+    (spool_dir / "discovery_telemetry").mkdir(parents=True)
+    (spool_dir / "discovery_telemetry" / "pending.jsonl").write_text(
+        json.dumps(
+            {
+                "id": "3",
+                "timestamp_utc": "2026-12-02T02:00:00+00:00",
+                "mint": "Mint3",
+                "symbol": "M3",
+                "stage": "DISCOVERY",
+                "disposition": "OBSERVED",
+                "reason": "SPOOLED",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    state = _base_state()
+    state["discovery_csv"] = _csv_bytes(
+        ["id", "timestamp_utc", "mint", "symbol", "stage", "disposition", "reason"],
+        [["4", "2026-12-02T03:00:00+00:00", "Mint4", "M4", "DISCOVERY", "OBSERVED", "API"]],
+    )
+    with httpx.Client(transport=_make_mock_transport(state)) as client:
+        m = run_archive_cycle(archive_dir=archive_dir, spool_dir=spool_dir, http_client=client)
+
+    assert m["datasets"]["discovery_telemetry"]["total_archived_records"] == 4
+    # Closed historical partition 2026-12-01 was NOT rewritten!
+    assert day1_disc.stat().st_mtime_ns == day1_mtime
+    # Spool file was drained and removed
+    assert not (spool_dir / "discovery_telemetry" / "pending.jsonl").exists()
+
+    # On-demand CSV export works from Parquet
+    exported_csv = tmp_path / "exported_disc.csv"
+    assert export_parquet_to_csv(archive_dir / "parquet" / "discovery_telemetry", exported_csv, ts_col="timestamp_utc") == 4
+    assert exported_csv.exists()

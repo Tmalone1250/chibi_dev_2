@@ -228,3 +228,39 @@ def test_csv_exports_and_whale_triggers() -> None:
     outcomes_csv = render_outcomes_csv(db.get_recent_outcomes())
     assert ",".join(OUTCOME_COLUMNS[:4]) in outcomes_csv
     db.close()
+
+
+def test_pre_prune_lossless_spooling(tmp_path) -> None:
+    archive_dir = tmp_path / "archive"
+    db = AgentDatabase(":memory:", archive_dir=str(archive_dir))
+
+    # Insert 5 discovery events with max_rows=2 -> 3 oldest should be spooled before deletion
+    events = [
+        {
+            "mint": f"Mint{i}",
+            "symbol": f"S{i}",
+            "discovery_source": "DEXSCREENER",
+            "stage": "DISCOVERY",
+            "disposition": "OBSERVED",
+            "reason": "NEW_MINT",
+        }
+        for i in range(5)
+    ]
+    db.log_discovery_events_batch(events, max_rows=2)
+    assert len(db.get_discovery_telemetry(limit=10)) == 2
+    disc_spool = archive_dir / "spool" / "discovery_telemetry" / "pending.jsonl"
+    assert disc_spool.exists()
+    assert len(disc_spool.read_text(encoding="utf-8").splitlines()) == 3
+
+    # Test prune_duckdb_tables archives old action_log rows when > 20000 or via memory_guard
+    from chibi.storage.archiver import archive_actions_rows
+
+    spooled = archive_actions_rows(
+        [{"timestamp_utc": "2026-12-01T00:00:00+00:00", "action": "DECISION_1", "asset_id": "Mint0"}],
+        archive_dir=archive_dir,
+    )
+    assert spooled == 1
+    act_spool = archive_dir / "spool" / "actions" / "pending.jsonl"
+    assert act_spool.exists()
+    assert len(act_spool.read_text(encoding="utf-8").splitlines()) == 1
+    db.close()

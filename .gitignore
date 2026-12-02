@@ -19,6 +19,12 @@ build/
 *.duckdb.wal
 *.duckdb.tmp
 data/
+backend/data/research/
+reports/telemetry_archive/*.csv
+reports/telemetry_archive/parquet/
+reports/telemetry_archive/legacy_backup/
+reports/telemetry_archive/.archive.lock
+*.parquet
 
 # Node / Next.js / Playwright
 node_modules/

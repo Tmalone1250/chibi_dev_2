@@ -166,6 +166,7 @@ async def async_main() -> None:
         starting_sol=config.PAPER_STARTING_SOL,
         memory_limit=config.DUCKDB_MEMORY_LIMIT,
         threads=config.DUCKDB_THREADS,
+        archive_dir=config.TELEMETRY_ARCHIVE_DIR,
     )
     ledger = StateLedger(db)
     http_client = httpx.AsyncClient(

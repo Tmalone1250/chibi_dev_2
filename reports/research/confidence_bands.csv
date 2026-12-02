@@ -1,0 +1,4 @@
+confidence_band,closed_trades,known_pnl_trades,wins,net_pnl_sol,avg_pnl_pct
+65-69%,8,8,5,0.012197,6.79
+UNKNOWN,5,5,1,0.039299,6.23
+70-79%,1,1,0,-0.002139,-2.14

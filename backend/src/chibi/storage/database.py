@@ -33,8 +33,10 @@ class AgentDatabase(RepositoriesMixin):
         starting_sol: float = 0.7,
         memory_limit: str = "256MB",
         threads: int = 2,
+        archive_dir: Optional[str] = None,
     ) -> None:
         self.db_path = str(db_path)
+        self.archive_dir = archive_dir
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -52,7 +54,7 @@ class AgentDatabase(RepositoriesMixin):
             self._conn.close()
 
     def prune_bounded_tables(self, *, now: Optional[datetime] = None) -> dict[str, int]:
-        return prune_duckdb_tables(self, now=now)
+        return prune_duckdb_tables(self, now=now, archive_dir=self.archive_dir)
 
     def _init_schema(self) -> None:
         with self._lock:

@@ -513,6 +513,21 @@ class RepositoriesMixin:
     def get_recent_closed_trades(self, limit: int = 100) -> list[dict[str, Any]]:
         return self._build_closed_lifecycles(limit=limit)
 
+    def get_closed_trades_page(self, *, limit: int = 500, offset: int = 0) -> dict[str, Any]:
+        """Return paginated closed-trade lifecycles for lossless incremental archival."""
+        all_closed = self._build_closed_lifecycles(limit=100_000)
+        total = len(all_closed)
+        safe_offset = max(0, int(offset))
+        safe_limit = max(1, int(limit))
+        page = all_closed[safe_offset : safe_offset + safe_limit]
+        return {
+            "total": total,
+            "limit": safe_limit,
+            "offset": safe_offset,
+            "has_more": (safe_offset + len(page)) < total,
+            "trades": page,
+        }
+
     def get_closed_trades_summary(self, *, ai_only: bool = False) -> dict[str, Any]:
         all_closed = self._build_closed_lifecycles(limit=10000)
         if ai_only:
@@ -2061,7 +2076,8 @@ class RepositoriesMixin:
                         json.dumps(ev.get("thresholds") or {}),
                     ],
                 )
-            # Bounded retention: prune oldest rows beyond max_rows
+            # Bounded retention: archive & prune oldest rows beyond max_rows
+            to_archive: list[dict[str, Any]] = []
             cnt_row = self._conn.execute("SELECT COUNT(*) FROM discovery_telemetry").fetchone()
             total = int(cnt_row[0] or 0) if cnt_row else 0
             if total > max_rows:
@@ -2070,7 +2086,25 @@ class RepositoriesMixin:
                     [max_rows - 1],
                 ).fetchone()
                 if cutoff_row is not None:
-                    self._conn.execute("DELETE FROM discovery_telemetry WHERE id < ?", [int(cutoff_row[0])])
+                    cutoff_id = int(cutoff_row[0])
+                    archive_dir = getattr(self, "archive_dir", None)
+                    if archive_dir:
+                        cols_sql = ", ".join(DISCOVERY_TELEMETRY_COLUMNS)
+                        old_rows = self._conn.execute(
+                            f"SELECT {cols_sql} FROM discovery_telemetry WHERE id < ? ORDER BY id ASC",
+                            [cutoff_id],
+                        ).fetchall()
+                        to_archive = [dict(zip(DISCOVERY_TELEMETRY_COLUMNS, r)) for r in old_rows]
+                    self._conn.execute("DELETE FROM discovery_telemetry WHERE id < ?", [cutoff_id])
+        if to_archive:
+            archive_dir = getattr(self, "archive_dir", None)
+            if archive_dir:
+                try:
+                    from chibi.storage.archiver import archive_discovery_rows
+
+                    archive_discovery_rows(to_archive, archive_dir=archive_dir)
+                except Exception as exc:
+                    logger.warning("Failed archiving pruned discovery_telemetry: %s", exc)
 
     def get_discovery_telemetry(self, *, limit: int = 2000) -> list[dict[str, Any]]:
         cols_sql = ", ".join(DISCOVERY_TELEMETRY_COLUMNS)
