@@ -19,6 +19,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
@@ -269,6 +270,20 @@ class GeminiDecisionClient:
         self.model = model
         self._narrative_cache: dict[str, dict[str, Any]] = {}
         self._genai_client: Any = None
+        self._latencies_ms: deque[float] = deque(maxlen=50)
+        self._last_latency_ms: Optional[float] = None
+        self._last_assessed_at: Optional[str] = None
+        self._total_autonomous_calls: int = 0
+
+    def get_telemetry_snapshot(self) -> dict[str, Any]:
+        avg_ms = round(sum(self._latencies_ms) / len(self._latencies_ms), 1) if self._latencies_ms else None
+        return {
+            "model": self.model,
+            "total_autonomous_calls": self._total_autonomous_calls,
+            "last_latency_ms": self._last_latency_ms,
+            "avg_latency_ms": avg_ms,
+            "last_assessed_at": self._last_assessed_at,
+        }
 
     def _get_client(self) -> Any:
         if self._genai_client is None:
@@ -749,6 +764,9 @@ class GeminiDecisionClient:
                 "breakout_score": h.get("breakout_score"),
                 "breakout_state": h.get("breakout_state"),
                 "leg2_score": h.get("leg2_score"),
+                "ohlcv_status": h.get("ohlcv_status") or "unavailable_optional_context",
+                "ohlcv_age_seconds": h.get("ohlcv_age_seconds"),
+                "sampled_observations": h.get("sampled_observations"),
                 "discovery_source": cand.discovery_source,
                 "seconds_since_prev_assessment": h.get("seconds_since_prev_assessment"),
                 "mc_delta_since_prev_pct": mc_delta_prev,
@@ -781,6 +799,14 @@ class GeminiDecisionClient:
                 parts.append(f"rsi5m={float(h['rsi_5m']):.1f}")
             if h.get("breakout_score") is not None:
                 parts.append(f"breakout={h['breakout_score']}/100({h.get('breakout_state') or 'N/A'})")
+            else:
+                parts.append(f"ohlcv_indicators={h.get('ohlcv_status') or 'unavailable_optional'}")
+            samp = h.get("sampled_observations")
+            if isinstance(samp, dict):
+                parts.append(
+                    f"sampled_obs({samp.get('snapshot_count', 0)}pts/{int(samp.get('window_seconds') or 0)}s): "
+                    f"mc={samp.get('sampled_mc_change_pct')}% liq={samp.get('sampled_liq_change_pct')}%"
+                )
             if h.get("seconds_since_prev_assessment") is not None:
                 deltas = []
                 if mc_delta_prev is not None:
@@ -878,13 +904,19 @@ class GeminiDecisionClient:
                 len(candidates),
                 ", ".join(c.symbol for c in candidates),
             )
+            t_start = time.monotonic()
             resp = await self._get_client().aio.decisions.create(
                 model=self.model,
                 input="\n".join(lines),
                 questions=questions,
             )
+            elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+            self._latencies_ms.append(elapsed_ms)
+            self._last_latency_ms = elapsed_ms
+            self._total_autonomous_calls += 1
             answers = normalize_decision_answers(resp)
             resp_iso = datetime.now(timezone.utc).isoformat()
+            self._last_assessed_at = resp_iso
             for idx, cand in enumerate(candidates):
                 prefix = f"t{idx}"
                 narr_ans = answers.get(f"{prefix}_narrative_strength") or {}

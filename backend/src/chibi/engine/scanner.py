@@ -20,6 +20,7 @@ from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig
 from chibi.domain.models import CandidateToken
 from chibi.storage.database import AgentDatabase, utc_now
+from chibi.storage.market_snapshots import MarketSnapshotStore
 from chibi.storage.memory_guard import prune_timestamped_cache
 from chibi.strategies.leg2_predictor import compute_leg2_score
 
@@ -109,6 +110,7 @@ async def run_scanner_node(
     http_client: httpx.AsyncClient,
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
+    snapshots: Optional[MarketSnapshotStore] = None,
 ) -> dict[str, Any]:
     """Discover candidates across free-tier sources, screen broadly, and maintain a dynamically ranked queue."""
     now_dt = utc_now()
@@ -379,6 +381,18 @@ async def run_scanner_node(
             continue
 
         eligible[mint] = (cand, rank_score)
+        if snapshots is not None:
+            snapshots.record(
+                mint,
+                price_usd=cand.price_usd,
+                market_cap_usd=cand.market_cap_usd,
+                liquidity_usd=cand.liquidity_usd,
+                volume_1h_usd=cand.volume_1h_usd,
+                volume_5m_usd=cand.volume_5m_usd,
+                buys_5m=cand.buys_5m,
+                sells_5m=cand.sells_5m,
+                ts=now_ts,
+            )
         if prev_entry is None:
             telemetry_events.append(
                 {

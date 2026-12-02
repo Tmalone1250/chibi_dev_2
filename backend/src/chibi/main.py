@@ -22,6 +22,7 @@ from chibi.lanes.whale_lane import run_whale_lane_tick
 from chibi.lanes.x_discovery import run_x_discovery_loop
 from chibi.storage.database import AgentDatabase
 from chibi.storage.ledger import StateLedger
+from chibi.storage.market_snapshots import MarketSnapshotStore
 from chibi.storage.memory_guard import maybe_log_rss_memory
 from chibi.strategies.safety_gate import SafetyGate
 
@@ -41,11 +42,9 @@ async def run_autonomous_loop(
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
     safety_gate: SafetyGate,
+    decision_client: GeminiDecisionClient,
+    snapshots: MarketSnapshotStore,
 ) -> None:
-    decision_client = GeminiDecisionClient(
-        api_key=config.GEMINI_API_KEY,
-        model=config.DECISION_MODEL,
-    )
     compiled = build_agent_graph(
         config=config,
         db=db,
@@ -55,6 +54,7 @@ async def run_autonomous_loop(
         jupiter=jupiter,
         gecko=gecko,
         safety_gate=safety_gate,
+        snapshots=snapshots,
     )
     logger.info(
         "Starting Chibi Agent | mode=%s | lane=%s | trade_size=%.2f SOL | api=http://%s:%d",
@@ -87,6 +87,18 @@ async def run_autonomous_loop(
             logger.exception("LangGraph tick error: %s", exc)
             focus_state = st["focus_state"]
 
+        # Prioritize open positions in background OHLCV enrichment queue and drain non-blockingly
+        try:
+            for pos in list(st.get("chart_positions") or []) + list(st.get("whale_positions") or []):
+                paddr = pos.get("pair_address") if isinstance(pos, dict) else None
+                if paddr:
+                    gecko.enqueue_ohlcv_enrichment(paddr, aggregate=5, limit=30, priority=0)
+            await gecko.process_enrichment_queue(
+                http_client, max_items=config.GECKOTERMINAL_BACKGROUND_ENRICH_PER_TICK
+            )
+        except Exception as exc:
+            logger.debug("Background OHLCV enrichment error: %s", exc)
+
         sleep_sec = (
             config.SCAN_POLL_SECONDS
             if focus_state == FocusState.SCANNING.value
@@ -115,6 +127,8 @@ async def run_whale_loop(
                 jupiter=jupiter,
                 gecko=gecko,
                 safety_gate=safety_gate,
+                decision_client=decision_client,
+                snapshots=snapshots,
             )
             has_open = bool(res.get("whale_positions"))
         except Exception as exc:
@@ -142,6 +156,11 @@ async def async_main() -> None:
     helius = HeliusClient(config)
     safety_gate = SafetyGate(config, jupiter)
     tracker = OutcomeTracker(db)
+    decision_client = GeminiDecisionClient(
+        api_key=config.GEMINI_API_KEY,
+        model=config.DECISION_MODEL,
+    )
+    snapshots = MarketSnapshotStore(max_points_per_mint=config.MARKET_SNAPSHOT_HISTORY_MAX_POINTS)
 
     if config.EXECUTION_MODE == "live" and config.SOLANA_RPC_URL.strip():
         try:
@@ -167,6 +186,7 @@ async def async_main() -> None:
         gecko=gecko,
         safety_gate=safety_gate,
         outcome_tracker=tracker,
+        decision_client=decision_client,
     )
     uv_config = uvicorn.Config(
         app,
@@ -186,6 +206,8 @@ async def async_main() -> None:
                 jupiter=jupiter,
                 gecko=gecko,
                 safety_gate=safety_gate,
+                decision_client=decision_client,
+                snapshots=snapshots,
             )
         ),
         asyncio.create_task(run_outcome_tracker_loop(tracker, config, http_client)),

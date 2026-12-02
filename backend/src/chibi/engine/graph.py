@@ -18,6 +18,7 @@ from chibi.engine.monitor import run_position_monitor_node
 from chibi.engine.scanner import run_scanner_node
 from chibi.storage.database import AgentDatabase
 from chibi.storage.ledger import StateLedger
+from chibi.storage.market_snapshots import MarketSnapshotStore
 from chibi.strategies.safety_gate import SafetyGate
 
 
@@ -31,6 +32,7 @@ def build_agent_graph(
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
     safety_gate: SafetyGate,
+    snapshots: MarketSnapshotStore | None = None,
 ) -> Any:
     """Compile the 5-node LangGraph StateGraph (scanner, safety_gate, alpha, position_monitor, executor)."""
 
@@ -42,6 +44,7 @@ def build_agent_graph(
             http_client=http_client,
             jupiter=jupiter,
             gecko=gecko,
+            snapshots=snapshots,
         )
 
     async def safety_gate_node(state: AgentGraphState) -> dict[str, Any]:
@@ -131,6 +134,7 @@ def build_agent_graph(
             decision_client=decision_client,
             jupiter=jupiter,
             gecko=gecko,
+            snapshots=snapshots,
         )
 
     async def position_monitor_node(state: AgentGraphState) -> dict[str, Any]:

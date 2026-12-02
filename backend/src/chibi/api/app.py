@@ -16,6 +16,7 @@ from chibi.api.telemetry import build_telemetry_router
 from chibi.api.terminal import build_terminal_router
 from chibi.api.webhooks import build_webhooks_router
 from chibi.clients.geckoterminal import GeckoTerminalClient
+from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.helius import HeliusClient
 from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig, load_config
@@ -36,6 +37,7 @@ def create_app(
     gecko: Optional[GeckoTerminalClient] = None,
     safety_gate: Optional[SafetyGate] = None,
     outcome_tracker: Optional[OutcomeTracker] = None,
+    decision_client: Optional[GeminiDecisionClient] = None,
 ) -> FastAPI:
     cfg = config or load_config()
     database = db or AgentDatabase(
@@ -99,7 +101,7 @@ def create_app(
 
     auth_dep = [Depends(verify_telemetry_auth)]
     app.include_router(
-        build_telemetry_router(cfg, database, helius_client, gecko_client),
+        build_telemetry_router(cfg, database, helius_client, gecko_client, decision_client=decision_client),
         dependencies=auth_dep,
     )
     app.include_router(

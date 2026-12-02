@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from chibi.clients.geckoterminal import GeckoTerminalClient
+from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.helius import HeliusClient
 from chibi.config import AgentConfig
 from chibi.storage.database import AgentDatabase, utc_now
@@ -78,6 +79,8 @@ def build_telemetry_router(
     db: AgentDatabase,
     helius: HeliusClient,
     gecko: GeckoTerminalClient,
+    *,
+    decision_client: GeminiDecisionClient | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -335,6 +338,10 @@ def build_telemetry_router(
             "closed_trades_summary": closed_summary,
             "ai_only_closed_trades_summary": ai_only_summary,
             "discovery_funnel": discovery_funnel,
+            "provider_telemetry": {
+                "geckoterminal": gecko.get_telemetry_snapshot(now_ts=now_dt.timestamp()),
+                "gemini_decisions": decision_client.get_telemetry_snapshot() if decision_client else None,
+            },
             "active_cooldowns": db.get_active_cooldowns(now=now_dt, vampire_mode=cfg.vampire_mode()),
             "updated_at": now_dt.isoformat(),
         }

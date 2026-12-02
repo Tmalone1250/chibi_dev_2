@@ -35,6 +35,7 @@ from chibi.domain.models import (
 )
 from chibi.domain.pool_identity import is_valid_pool_address
 from chibi.storage.database import AgentDatabase, utc_now
+from chibi.storage.market_snapshots import MarketSnapshotStore
 from chibi.strategies.scalper_engine import evaluate_scalper_entry
 
 logger = logging.getLogger("chibi.engine.alpha")
@@ -597,6 +598,7 @@ async def run_alpha_node(
     decision_client: GeminiDecisionClient,
     jupiter: JupiterClient,
     gecko: GeckoTerminalClient,
+    snapshots: MarketSnapshotStore | None = None,
 ) -> dict[str, Any]:
     """Evaluate safe watchlist candidates and emit at most one PendingOrder BUY."""
     now_dt = utc_now()
@@ -632,8 +634,12 @@ async def run_alpha_node(
     scalper_by_mint: dict[str, Any] = {}
     bt_score_by_mint: dict[str, int] = {}
 
-    # 1. Contextual OHLCV + Scalper/Breakout telemetry (preserved for research even in AI-directed mode)
-    for entry in safe_entries:
+    # 1. Contextual OHLCV + Scalper/Breakout telemetry
+    # In GEMINI_AUTONOMOUS_ENTRY, NEVER block the critical AI assessment path on OHLCV network calls;
+    # consume fresh cached candles in 0ms or enqueue for non-blocking background enrichment.
+    ohlcv_status_by_mint: dict[str, str] = {}
+    ohlcv_age_by_mint: dict[str, float | None] = {}
+    for idx_e, entry in enumerate(safe_entries):
         cand = CandidateToken.model_validate(entry["candidate"])
         candidates.append(cand)
         try:
@@ -652,30 +658,61 @@ async def run_alpha_node(
         ohlcv_last_ok_at = now_ts
         ohlcv_source = "unavailable"
 
-        if cand.pair_address and not gecko.is_backoff_active(now_ts):
-            res5 = await gecko.fetch_ohlcv(http_client, cand.pair_address, aggregate=5, limit=30)
-            ok5, _ = evaluate_ohlcv_provenance(
-                res5, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
-            )
-            closed5 = normalize_and_filter_candles(res5.candles, bar_seconds=300, decision_ts=now_ts) if ok5 else []
-            if ok5 and len(closed5) >= 12:
-                candles = closed5
-                tf = "5m"
-                ohlcv_ok = True
-                ohlcv_last_ok_at = res5.last_ok_at or now_ts
-                ohlcv_source = res5.source
-            elif ok5 and len(closed5) < 12 and not gecko.is_backoff_active(now_ts):
-                res1 = await gecko.fetch_ohlcv(http_client, cand.pair_address, aggregate=1, limit=30)
-                ok1, _ = evaluate_ohlcv_provenance(
-                    res1, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
+        if cand.pair_address:
+            if gemini_autonomous_active:
+                res5 = gecko.get_cached_ohlcv(cand.pair_address, aggregate=5, now_ts=now_ts)
+                if res5 is not None:
+                    ok5, _ = evaluate_ohlcv_provenance(
+                        res5, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
+                    )
+                    closed5 = normalize_and_filter_candles(res5.candles, bar_seconds=300, decision_ts=now_ts) if ok5 else []
+                    if ok5 and len(closed5) >= 12:
+                        candles = closed5
+                        tf = "5m"
+                        ohlcv_ok = True
+                        ohlcv_last_ok_at = res5.last_ok_at or now_ts
+                        ohlcv_source = res5.source
+                        ohlcv_status_by_mint[cand.mint] = "fresh_5m_candles"
+                        ohlcv_age_by_mint[cand.mint] = round(max(0.0, now_ts - ohlcv_last_ok_at), 1)
+                    else:
+                        ohlcv_status_by_mint[cand.mint] = "insufficient_closed_candles"
+                        ohlcv_age_by_mint[cand.mint] = None
+                else:
+                    gecko.enqueue_ohlcv_enrichment(
+                        cand.pair_address,
+                        aggregate=5,
+                        limit=30,
+                        priority=1 if idx_e < 3 else 2,
+                        now_ts=now_ts,
+                    )
+                    ohlcv_status_by_mint[cand.mint] = (
+                        "unavailable_backoff" if gecko.is_backoff_active(now_ts) else "unavailable_queued"
+                    )
+                    ohlcv_age_by_mint[cand.mint] = None
+            elif not gecko.is_backoff_active(now_ts):
+                res5 = await gecko.fetch_ohlcv(http_client, cand.pair_address, aggregate=5, limit=30)
+                ok5, _ = evaluate_ohlcv_provenance(
+                    res5, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
                 )
-                closed1 = normalize_and_filter_candles(res1.candles, bar_seconds=60, decision_ts=now_ts) if ok1 else []
-                if ok1 and len(closed1) >= 15:
-                    candles = closed1
-                    tf = "1m_fallback"
+                closed5 = normalize_and_filter_candles(res5.candles, bar_seconds=300, decision_ts=now_ts) if ok5 else []
+                if ok5 and len(closed5) >= 12:
+                    candles = closed5
+                    tf = "5m"
                     ohlcv_ok = True
-                    ohlcv_last_ok_at = res1.last_ok_at or now_ts
-                    ohlcv_source = res1.source
+                    ohlcv_last_ok_at = res5.last_ok_at or now_ts
+                    ohlcv_source = res5.source
+                elif ok5 and len(closed5) < 12 and not gecko.is_backoff_active(now_ts):
+                    res1 = await gecko.fetch_ohlcv(http_client, cand.pair_address, aggregate=1, limit=30)
+                    ok1, _ = evaluate_ohlcv_provenance(
+                        res1, max_cache_age_seconds=config.OHLCV_CACHE_SECONDS, now_ts=now_ts
+                    )
+                    closed1 = normalize_and_filter_candles(res1.candles, bar_seconds=60, decision_ts=now_ts) if ok1 else []
+                    if ok1 and len(closed1) >= 15:
+                        candles = closed1
+                        tf = "1m_fallback"
+                        ohlcv_ok = True
+                        ohlcv_last_ok_at = res1.last_ok_at or now_ts
+                        ohlcv_source = res1.source
 
         sig = evaluate_scalper_entry(
             candles if ohlcv_ok else [],
@@ -739,6 +776,9 @@ async def run_alpha_node(
                     "breakout_score": bt_sc if sig.breakout_telemetry else None,
                     "breakout_state": sig.breakout_telemetry.state if sig.breakout_telemetry else None,
                     "leg2_score": leg2_sc,
+                    "ohlcv_status": ohlcv_status_by_mint.get(mint, "unavailable_optional_context"),
+                    "ohlcv_age_seconds": ohlcv_age_by_mint.get(mint),
+                    "sampled_observations": snapshots.summarize(mint) if snapshots is not None else None,
                     "prev_supplied_context": prev_sc.get("supplied_context") or {},
                     "seconds_since_prev_assessment": sec_since_prev,
                 }
