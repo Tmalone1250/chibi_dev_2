@@ -1,91 +1,98 @@
 {
-  "generated_at_utc": "2026-12-03T02:17:29.855060+00:00",
+  "generated_at_utc": "2026-12-03T12:37:43.922837+00:00",
   "table_counts": {
-    "ai_assessments": 10471,
-    "decision_events": 23239,
-    "discovery_events": 125806,
-    "agent_actions": 46370,
-    "closed_trades": 34,
-    "monitor_ticks": 197,
-    "archival_runs": 54,
-    "archival_failures": 6,
+    "ai_assessments": 16520,
+    "decision_events": 40733,
+    "discovery_events": 209967,
+    "agent_actions": 64842,
+    "closed_trades": 38,
+    "monitor_ticks": 1264,
+    "archival_runs": 94,
+    "archival_failures": 7,
     "coverage_gaps": 0,
     "record_conflicts": 19610
   },
   "recent_runs": [
     {
-      "run_id": "run:2026-12-03T02:17:17.853523+00:00:94137446",
-      "started_at": "2026-12-03T02:17:17.853523+00:00",
-      "finished_at": "2026-12-03T02:17:28.845988+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-03T02:01:50.047588+00:00:0e2867eb",
-      "started_at": "2026-12-03T02:01:50.047588+00:00",
-      "finished_at": "2026-12-03T02:02:03.311092+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-03T01:46:17.835190+00:00:f1ecce30",
-      "started_at": "2026-12-03T01:46:17.835190+00:00",
-      "finished_at": "2026-12-03T01:46:27.739450+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-03T01:30:47.789520+00:00:3a411eb6",
-      "started_at": "2026-12-03T01:30:47.789520+00:00",
-      "finished_at": "2026-12-03T01:30:55.265367+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-03T01:15:19.638509+00:00:0a009618",
-      "started_at": "2026-12-03T01:15:19.638509+00:00",
-      "finished_at": "2026-12-03T01:15:26.899856+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-03T00:59:49.659403+00:00:35ab23be",
-      "started_at": "2026-12-03T00:59:49.659403+00:00",
-      "finished_at": "2026-12-03T01:00:12.429836+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-03T00:44:19.399401+00:00:cfbbcb01",
-      "started_at": "2026-12-03T00:44:19.399401+00:00",
-      "finished_at": "2026-12-03T00:44:33.929859+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-03T00:29:07.910511+00:00:91532d8f",
-      "started_at": "2026-12-03T00:29:07.910511+00:00",
-      "finished_at": "2026-12-03T00:29:32.612784+00:00",
-      "status": "SUCCESS",
-      "source_type": "api_cycle"
-    },
-    {
-      "run_id": "run:2026-12-03T00:13:45.512437+00:00:0c2999ba",
-      "started_at": "2026-12-03T00:13:45.512437+00:00",
-      "finished_at": "2026-12-03T00:13:46.868641+00:00",
+      "run_id": "run:2026-12-03T12:37:17.835539+00:00:9a54b776",
+      "started_at": "2026-12-03T12:37:17.835539+00:00",
+      "finished_at": "2026-12-03T12:37:40.179298+00:00",
       "status": "PARTIAL_FAILURE",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T23:58:38.556274+00:00:488c133b",
-      "started_at": "2026-12-02T23:58:38.556274+00:00",
-      "finished_at": "2026-12-02T23:59:26.532292+00:00",
+      "run_id": "run:2026-12-03T12:21:47.876403+00:00:30689b5c",
+      "started_at": "2026-12-03T12:21:47.876403+00:00",
+      "finished_at": "2026-12-03T12:22:08.657770+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-03T12:06:17.860142+00:00:4bf7045e",
+      "started_at": "2026-12-03T12:06:17.860142+00:00",
+      "finished_at": "2026-12-03T12:06:39.504399+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-03T11:50:47.854030+00:00:ef95fb59",
+      "started_at": "2026-12-03T11:50:47.854030+00:00",
+      "finished_at": "2026-12-03T11:51:07.806995+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-03T11:35:17.802656+00:00:d3d62e0a",
+      "started_at": "2026-12-03T11:35:17.802656+00:00",
+      "finished_at": "2026-12-03T11:35:39.639732+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-03T11:19:48.048434+00:00:3d5441ea",
+      "started_at": "2026-12-03T11:19:48.048434+00:00",
+      "finished_at": "2026-12-03T11:20:07.060109+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-03T11:04:17.899229+00:00:d0d97280",
+      "started_at": "2026-12-03T11:04:17.899229+00:00",
+      "finished_at": "2026-12-03T11:04:36.381075+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-03T10:48:47.830207+00:00:79303ff4",
+      "started_at": "2026-12-03T10:48:47.830207+00:00",
+      "finished_at": "2026-12-03T10:49:04.767906+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-03T10:33:17.835866+00:00:3b7c2cbc",
+      "started_at": "2026-12-03T10:33:17.835866+00:00",
+      "finished_at": "2026-12-03T10:33:35.982670+00:00",
+      "status": "SUCCESS",
+      "source_type": "api_cycle"
+    },
+    {
+      "run_id": "run:2026-12-03T10:17:47.761467+00:00:c719a140",
+      "started_at": "2026-12-03T10:17:47.761467+00:00",
+      "finished_at": "2026-12-03T10:18:05.844269+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     }
   ],
   "coverage_gaps": [],
   "recent_failures": [
+    {
+      "failure_id": "decisions:2026-12-03T12:37:17.835539+00:00:d4e8e540",
+      "timestamp_utc": "2026-12-03T12:37:17.835539+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 64.9 MiB (200.0 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads",
+      "recovered_at": null
+    },
     {
       "failure_id": "discovery_telemetry:2026-12-03T00:13:45.512437+00:00:e0ff2aff",
       "timestamp_utc": "2026-12-03T00:13:45.512437+00:00",

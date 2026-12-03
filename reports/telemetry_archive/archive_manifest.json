@@ -3,8 +3,8 @@
   "storage_format": "research_duckdb_plus_parquet_zstd",
   "research_db": "/mnt/toshiba/Dev/Web3_Dev/chibi_dev_2/backend/data/research/telemetry.duckdb",
   "experimental_baseline_commit": "b6da116",
-  "current_deployment_revision": "6bab2bc",
-  "last_attempted_export_at": "2026-12-03T02:17:17.853523+00:00",
+  "current_deployment_revision": "b56c33a",
+  "last_attempted_export_at": "2026-12-03T12:37:17.835539+00:00",
   "archival_interval_seconds": 900,
   "active_configuration": {
     "execution_mode": "paper",
@@ -42,7 +42,7 @@
       "format": "parquet",
       "partition_dir": "parquet/discovery_telemetry",
       "partition_count": 2,
-      "total_bytes": 2719388,
+      "total_bytes": 4453161,
       "partitions": {
         "2026-12-02": {
           "rows": 112045,
@@ -69,10 +69,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 13761,
-          "bytes": 289826,
+          "rows": 97922,
+          "bytes": 2023599,
           "earliest": "2026-12-03T00:00:00.560569+00:00",
-          "latest": "2026-12-03T02:17:06.048562+00:00",
+          "latest": "2026-12-03T12:37:16.349755+00:00",
           "columns": [
             "id",
             "timestamp_utc",
@@ -93,14 +93,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T02:17:17.853523+00:00",
-      "last_successful_at": "2026-12-03T02:17:17.853523+00:00",
-      "total_archived_records": 125806,
-      "last_run_added": 2113,
+      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
+      "last_successful_at": "2026-12-03T12:37:17.835539+00:00",
+      "total_archived_records": 209967,
+      "last_run_added": 1922,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 4990,
+      "last_run_duplicates_skipped": 5000,
       "earliest_timestamp": "2026-12-02T02:10:13.940977+00:00",
-      "latest_timestamp": "2026-12-03T02:17:06.048562+00:00",
+      "latest_timestamp": "2026-12-03T12:37:16.349755+00:00",
       "columns": [
         "id",
         "timestamp_utc",
@@ -126,7 +126,7 @@
       "format": "parquet",
       "partition_dir": "parquet/decisions",
       "partition_count": 2,
-      "total_bytes": 6623936,
+      "total_bytes": 11610600,
       "partitions": {
         "2026-12-02": {
           "rows": 20745,
@@ -173,10 +173,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 2494,
-          "bytes": 798650,
+          "rows": 19548,
+          "bytes": 5785314,
           "earliest": "2026-12-03T00:00:27.938458+00:00",
-          "latest": "2026-12-03T02:17:04.996099+00:00",
+          "latest": "2026-12-03T12:21:34.153183+00:00",
           "columns": [
             "timestamp",
             "mint",
@@ -217,14 +217,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T02:17:17.853523+00:00",
-      "last_successful_at": "2026-12-03T02:17:17.853523+00:00",
-      "total_archived_records": 23239,
-      "last_run_added": 400,
+      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
+      "last_successful_at": "2026-12-03T12:21:47.876403+00:00",
+      "total_archived_records": 40293,
+      "last_run_added": 450,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 946,
+      "last_run_duplicates_skipped": 854,
       "earliest_timestamp": "2026-12-02T01:32:38.467656+00:00",
-      "latest_timestamp": "2026-12-03T02:17:04.996099+00:00",
+      "latest_timestamp": "2026-12-03T12:21:34.153183+00:00",
       "columns": [
         "timestamp",
         "mint",
@@ -263,14 +263,14 @@
         "reassessment_reason",
         "date"
       ],
-      "last_error": null
+      "last_error": "Out of Memory Error: failed to allocate data of size 64.9 MiB (200.0 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
     },
     "actions": {
       "file": "chibi_actions.csv",
       "format": "parquet",
       "partition_dir": "parquet/actions",
       "partition_count": 3,
-      "total_bytes": 1262530,
+      "total_bytes": 1855159,
       "partitions": {
         "2026-12-01": {
           "rows": 599,
@@ -405,10 +405,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 2739,
-          "bytes": 117199,
+          "rows": 21211,
+          "bytes": 709828,
           "earliest": "2026-12-03T00:00:00.022703+00:00",
-          "latest": "2026-12-03T02:17:21.365513+00:00",
+          "latest": "2026-12-03T12:37:16.238704+00:00",
           "columns": [
             "timestamp_utc",
             "bot",
@@ -471,14 +471,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T02:17:17.853523+00:00",
-      "last_successful_at": "2026-12-03T02:17:17.853523+00:00",
-      "total_archived_records": 27542,
-      "last_run_added": 417,
+      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
+      "last_successful_at": "2026-12-03T12:37:17.835539+00:00",
+      "total_archived_records": 46014,
+      "last_run_added": 460,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 20135,
+      "last_run_duplicates_skipped": 20103,
       "earliest_timestamp": "2026-12-01T22:29:24.800085+00:00",
-      "latest_timestamp": "2026-12-03T02:17:21.365513+00:00",
+      "latest_timestamp": "2026-12-03T12:37:16.238704+00:00",
       "columns": [
         "timestamp_utc",
         "bot",
@@ -546,7 +546,7 @@
       "format": "parquet",
       "partition_dir": "parquet/closed_trades",
       "partition_count": 2,
-      "total_bytes": 17507,
+      "total_bytes": 19349,
       "partitions": {
         "2026-12-02": {
           "rows": 32,
@@ -589,10 +589,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 2,
-          "bytes": 5851,
+          "rows": 6,
+          "bytes": 7693,
           "earliest": "2026-12-03T00:18:52.141026+00:00",
-          "latest": "2026-12-03T00:39:26.769717+00:00",
+          "latest": "2026-12-03T10:23:11.574468+00:00",
           "columns": [
             "id",
             "timestamp",
@@ -629,14 +629,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T02:17:17.853523+00:00",
-      "last_successful_at": "2026-12-03T02:17:17.853523+00:00",
-      "total_archived_records": 34,
+      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
+      "last_successful_at": "2026-12-03T12:37:17.835539+00:00",
+      "total_archived_records": 38,
       "last_run_added": 0,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 34,
+      "last_run_duplicates_skipped": 38,
       "earliest_timestamp": "2026-12-02T00:32:33.886992+00:00",
-      "latest_timestamp": "2026-12-03T00:39:26.769717+00:00",
+      "latest_timestamp": "2026-12-03T10:23:11.574468+00:00",
       "columns": [
         "id",
         "timestamp",
@@ -678,7 +678,7 @@
       "format": "parquet",
       "partition_dir": "parquet/monitor_ticks",
       "partition_count": 2,
-      "total_bytes": 21806,
+      "total_bytes": 57238,
       "partitions": {
         "2026-12-02": {
           "rows": 153,
@@ -714,10 +714,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 44,
-          "bytes": 8181,
+          "rows": 1111,
+          "bytes": 43613,
           "earliest": "2026-12-03T00:18:21.745015+00:00",
-          "latest": "2026-12-03T00:39:25.905623+00:00",
+          "latest": "2026-12-03T10:23:11.190537+00:00",
           "columns": [
             "tick_id",
             "scheduled_at",
@@ -747,14 +747,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T02:17:17.853523+00:00",
-      "last_successful_at": "2026-12-03T02:17:17.853523+00:00",
-      "total_archived_records": 197,
+      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
+      "last_successful_at": "2026-12-03T12:37:17.835539+00:00",
+      "total_archived_records": 1264,
       "last_run_added": 0,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 197,
+      "last_run_duplicates_skipped": 1264,
       "earliest_timestamp": "2026-12-02T18:24:43.678607+00:00",
-      "latest_timestamp": "2026-12-03T00:39:25.905623+00:00",
+      "latest_timestamp": "2026-12-03T10:23:11.190537+00:00",
       "columns": [
         "tick_id",
         "scheduled_at",
@@ -835,6 +835,11 @@
       "timestamp": "2026-12-03T00:13:45.512437+00:00",
       "dataset": "monitor_ticks",
       "error": "[Errno 111] Connection refused"
+    },
+    {
+      "timestamp": "2026-12-03T12:37:17.835539+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 64.9 MiB (200.0 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
     }
   ],
   "coverage_gaps": []
