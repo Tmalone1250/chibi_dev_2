@@ -1,55 +1,55 @@
 {
-  "generated_at_utc": "2026-12-03T12:37:43.922837+00:00",
+  "generated_at_utc": "2026-12-03T17:01:16.603155+00:00",
   "reporting_window": {
     "decisions_earliest": "2026-12-02T01:32:38.467656+00:00",
-    "decisions_latest": "2026-12-03T12:37:15.168231+00:00",
+    "decisions_latest": "2026-12-03T17:00:35.344817+00:00",
     "trades_earliest": "2026-12-02T00:32:33.886992+00:00",
-    "trades_latest": "2026-12-03T10:23:11.574468+00:00"
+    "trades_latest": "2026-12-03T14:41:06.554230+00:00"
   },
   "decisions_and_assessments": {
-    "total_evaluation_events": 40733,
-    "unique_mints_evaluated": 1031,
-    "unique_assessment_ids": 16200,
-    "total_assessment_versions": 16520,
-    "independent_fresh_assessments": 15899,
+    "total_evaluation_events": 48069,
+    "unique_mints_evaluated": 1092,
+    "unique_assessment_ids": 18759,
+    "total_assessment_versions": 19079,
+    "independent_fresh_assessments": 18458,
     "conflicted_assessments": 461,
-    "buy_recommendations": 1902,
-    "buy_recommendation_rate": 0.0467,
-    "qualifying_buys": 28,
-    "qualifying_buy_rate": 0.0007,
-    "execution_attempts": 30,
-    "executed_entries": 30,
-    "execution_conversion_from_qualifying": 1.0714,
-    "blocked_entries": 39100
+    "buy_recommendations": 2220,
+    "buy_recommendation_rate": 0.0462,
+    "qualifying_buys": 31,
+    "qualifying_buy_rate": 0.0006,
+    "execution_attempts": 33,
+    "executed_entries": 33,
+    "execution_conversion_from_qualifying": 1.0645,
+    "blocked_entries": 46371
   },
   "closed_trade_performance": {
-    "total_closed_trades": 38,
-    "known_net_pnl_trades": 38,
+    "total_closed_trades": 39,
+    "known_net_pnl_trades": 39,
     "unknown_net_pnl_trades": 0,
-    "wins": 10,
+    "wins": 11,
     "losses": 28,
-    "win_rate": 0.2632,
-    "net_pnl_sol": -0.508852,
-    "gross_profit_sol": 0.190923,
+    "win_rate": 0.2821,
+    "net_pnl_sol": -0.507364,
+    "gross_profit_sol": 0.192411,
     "gross_loss_sol": 0.699775,
-    "profit_factor": 0.2728,
-    "expectancy_sol": -0.013391,
-    "avg_hold_seconds": 376.7
+    "profit_factor": 0.275,
+    "expectancy_sol": -0.013009,
+    "avg_hold_seconds": 404.8
   },
   "monitoring_health": {
-    "total_monitor_ticks": 1263,
-    "total_position_evaluations": 1264,
+    "total_monitor_ticks": 1558,
+    "total_position_evaluations": 1559,
     "observed_interval_p50_s": 5.0,
-    "observed_interval_p95_s": 5.19,
+    "observed_interval_p95_s": 5.063,
     "observed_interval_max_s": 21.883,
     "missed_deadlines": 37,
     "stale_valuations": 6,
     "threshold_overshoot_avg_pct": 17.57,
     "threshold_overshoot_max_pct": 88.52,
-    "protective_exit_actions_with_telemetry": 12,
-    "protective_exit_latency_p50_ms": 1133.0,
+    "protective_exit_actions_with_telemetry": 13,
+    "protective_exit_latency_p50_ms": 1099.0,
     "protective_exit_latency_max_ms": 1547.4,
-    "trigger_to_fill_deterioration_avg_sol": -0.0007,
+    "trigger_to_fill_deterioration_avg_sol": -0.000646,
     "trigger_to_fill_deterioration_worst_sol": -0.007873
   },
   "configuration_cohorts": [
@@ -244,6 +244,18 @@
       "min_liquidity_usd": 10000.0,
       "first_seen_at": "2026-12-03T02:32:48.089170+00:00",
       "last_seen_at": "2026-12-03T12:37:17.835539+00:00"
+    },
+    {
+      "config_id": "a2d303c872ad2129",
+      "deployment_revision": "ab2d461",
+      "execution_mode": "paper",
+      "entry_mode": "GEMINI_AUTONOMOUS_ENTRY",
+      "model_id": null,
+      "trade_size_sol": null,
+      "min_confidence": 0.65,
+      "min_liquidity_usd": 10000.0,
+      "first_seen_at": "2026-12-03T12:52:47.847465+00:00",
+      "last_seen_at": "2026-12-03T17:00:47.791752+00:00"
     }
   ]
 }

@@ -3,8 +3,8 @@
   "storage_format": "research_duckdb_plus_parquet_zstd",
   "research_db": "/mnt/toshiba/Dev/Web3_Dev/chibi_dev_2/backend/data/research/telemetry.duckdb",
   "experimental_baseline_commit": "b6da116",
-  "current_deployment_revision": "b56c33a",
-  "last_attempted_export_at": "2026-12-03T12:37:17.835539+00:00",
+  "current_deployment_revision": "ab2d461",
+  "last_attempted_export_at": "2026-12-03T17:00:47.791752+00:00",
   "archival_interval_seconds": 900,
   "active_configuration": {
     "execution_mode": "paper",
@@ -42,7 +42,7 @@
       "format": "parquet",
       "partition_dir": "parquet/discovery_telemetry",
       "partition_count": 2,
-      "total_bytes": 4453161,
+      "total_bytes": 5096529,
       "partitions": {
         "2026-12-02": {
           "rows": 112045,
@@ -69,10 +69,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 97922,
-          "bytes": 2023599,
+          "rows": 126123,
+          "bytes": 2666967,
           "earliest": "2026-12-03T00:00:00.560569+00:00",
-          "latest": "2026-12-03T12:37:16.349755+00:00",
+          "latest": "2026-12-03T17:00:35.486408+00:00",
           "columns": [
             "id",
             "timestamp_utc",
@@ -93,14 +93,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
-      "last_successful_at": "2026-12-03T12:37:17.835539+00:00",
-      "total_archived_records": 209967,
-      "last_run_added": 1922,
+      "last_attempted_at": "2026-12-03T17:00:47.791752+00:00",
+      "last_successful_at": "2026-12-03T17:00:47.791752+00:00",
+      "total_archived_records": 238168,
+      "last_run_added": 2654,
       "last_run_updated": 0,
       "last_run_duplicates_skipped": 5000,
       "earliest_timestamp": "2026-12-02T02:10:13.940977+00:00",
-      "latest_timestamp": "2026-12-03T12:37:16.349755+00:00",
+      "latest_timestamp": "2026-12-03T17:00:35.486408+00:00",
       "columns": [
         "id",
         "timestamp_utc",
@@ -217,7 +217,7 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
+      "last_attempted_at": "2026-12-03T17:00:47.791752+00:00",
       "last_successful_at": "2026-12-03T12:21:47.876403+00:00",
       "total_archived_records": 40293,
       "last_run_added": 450,
@@ -263,14 +263,14 @@
         "reassessment_reason",
         "date"
       ],
-      "last_error": "Out of Memory Error: failed to allocate data of size 64.9 MiB (200.0 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+      "last_error": "Out of Memory Error: failed to allocate data of size 74.8 MiB (220.0 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
     },
     "actions": {
       "file": "chibi_actions.csv",
       "format": "parquet",
       "partition_dir": "parquet/actions",
       "partition_count": 3,
-      "total_bytes": 1855159,
+      "total_bytes": 2105093,
       "partitions": {
         "2026-12-01": {
           "rows": 599,
@@ -405,10 +405,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 21211,
-          "bytes": 709828,
+          "rows": 29122,
+          "bytes": 959762,
           "earliest": "2026-12-03T00:00:00.022703+00:00",
-          "latest": "2026-12-03T12:37:16.238704+00:00",
+          "latest": "2026-12-03T17:01:00.494863+00:00",
           "columns": [
             "timestamp_utc",
             "bot",
@@ -471,14 +471,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
-      "last_successful_at": "2026-12-03T12:37:17.835539+00:00",
-      "total_archived_records": 46014,
-      "last_run_added": 460,
+      "last_attempted_at": "2026-12-03T17:00:47.791752+00:00",
+      "last_successful_at": "2026-12-03T17:00:47.791752+00:00",
+      "total_archived_records": 53925,
+      "last_run_added": 446,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 20103,
+      "last_run_duplicates_skipped": 20081,
       "earliest_timestamp": "2026-12-01T22:29:24.800085+00:00",
-      "latest_timestamp": "2026-12-03T12:37:16.238704+00:00",
+      "latest_timestamp": "2026-12-03T17:01:00.494863+00:00",
       "columns": [
         "timestamp_utc",
         "bot",
@@ -546,7 +546,7 @@
       "format": "parquet",
       "partition_dir": "parquet/closed_trades",
       "partition_count": 2,
-      "total_bytes": 19349,
+      "total_bytes": 19389,
       "partitions": {
         "2026-12-02": {
           "rows": 32,
@@ -589,10 +589,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 6,
-          "bytes": 7693,
+          "rows": 7,
+          "bytes": 7733,
           "earliest": "2026-12-03T00:18:52.141026+00:00",
-          "latest": "2026-12-03T10:23:11.574468+00:00",
+          "latest": "2026-12-03T14:41:06.554230+00:00",
           "columns": [
             "id",
             "timestamp",
@@ -629,14 +629,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
-      "last_successful_at": "2026-12-03T12:37:17.835539+00:00",
-      "total_archived_records": 38,
+      "last_attempted_at": "2026-12-03T17:00:47.791752+00:00",
+      "last_successful_at": "2026-12-03T17:00:47.791752+00:00",
+      "total_archived_records": 39,
       "last_run_added": 0,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 38,
+      "last_run_duplicates_skipped": 39,
       "earliest_timestamp": "2026-12-02T00:32:33.886992+00:00",
-      "latest_timestamp": "2026-12-03T10:23:11.574468+00:00",
+      "latest_timestamp": "2026-12-03T14:41:06.554230+00:00",
       "columns": [
         "id",
         "timestamp",
@@ -678,7 +678,7 @@
       "format": "parquet",
       "partition_dir": "parquet/monitor_ticks",
       "partition_count": 2,
-      "total_bytes": 57238,
+      "total_bytes": 67911,
       "partitions": {
         "2026-12-02": {
           "rows": 153,
@@ -714,10 +714,10 @@
           ]
         },
         "2026-12-03": {
-          "rows": 1111,
-          "bytes": 43613,
+          "rows": 1406,
+          "bytes": 54286,
           "earliest": "2026-12-03T00:18:21.745015+00:00",
-          "latest": "2026-12-03T10:23:11.190537+00:00",
+          "latest": "2026-12-03T14:41:06.190723+00:00",
           "columns": [
             "tick_id",
             "scheduled_at",
@@ -747,14 +747,14 @@
           ]
         }
       },
-      "last_attempted_at": "2026-12-03T12:37:17.835539+00:00",
-      "last_successful_at": "2026-12-03T12:37:17.835539+00:00",
-      "total_archived_records": 1264,
+      "last_attempted_at": "2026-12-03T17:00:47.791752+00:00",
+      "last_successful_at": "2026-12-03T17:00:47.791752+00:00",
+      "total_archived_records": 1559,
       "last_run_added": 0,
       "last_run_updated": 0,
-      "last_run_duplicates_skipped": 1264,
+      "last_run_duplicates_skipped": 1559,
       "earliest_timestamp": "2026-12-02T18:24:43.678607+00:00",
-      "latest_timestamp": "2026-12-03T10:23:11.190537+00:00",
+      "latest_timestamp": "2026-12-03T14:41:06.190723+00:00",
       "columns": [
         "tick_id",
         "scheduled_at",
@@ -840,6 +840,91 @@
       "timestamp": "2026-12-03T12:37:17.835539+00:00",
       "dataset": "decisions",
       "error": "Out of Memory Error: failed to allocate data of size 64.9 MiB (200.0 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T12:52:47.847465+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 66.2 MiB (209.4 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T13:08:17.877403+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 67.6 MiB (206.9 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T13:23:47.769680+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 67.8 MiB (206.9 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T13:39:17.989884+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 68.7 MiB (212.2 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T13:54:47.754400+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 68.8 MiB (205.1 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T14:10:17.821169+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 69.6 MiB (207.8 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T14:25:47.823169+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 69.8 MiB (207.7 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T14:41:17.840707+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 70.5 MiB (209.4 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T14:56:47.813070+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 70.8 MiB (210.1 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T15:12:17.911845+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 70.9 MiB (209.8 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T15:27:47.897809+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 71.7 MiB (211.4 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T15:43:17.791135+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 71.9 MiB (210.7 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T15:58:47.914032+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 72.7 MiB (219.9 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T16:14:17.844833+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 72.9 MiB (220.1 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T16:29:47.781098+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 73.8 MiB (223.6 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T16:45:17.803141+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 74.0 MiB (223.6 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "timestamp": "2026-12-03T17:00:47.791752+00:00",
+      "dataset": "decisions",
+      "error": "Out of Memory Error: failed to allocate data of size 74.8 MiB (220.0 MiB/244.1 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='...GB')\n\nSee also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
     }
   ],
   "coverage_gaps": []
