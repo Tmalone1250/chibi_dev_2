@@ -1,91 +1,126 @@
 {
-  "generated_at_utc": "2026-12-02T23:43:56.276167+00:00",
+  "generated_at_utc": "2026-12-03T02:17:29.855060+00:00",
   "table_counts": {
-    "ai_assessments": 9455,
-    "decision_events": 20500,
-    "discovery_events": 110713,
-    "agent_actions": 43383,
-    "closed_trades": 31,
-    "monitor_ticks": 138,
-    "archival_runs": 44,
-    "archival_failures": 1,
+    "ai_assessments": 10471,
+    "decision_events": 23239,
+    "discovery_events": 125806,
+    "agent_actions": 46370,
+    "closed_trades": 34,
+    "monitor_ticks": 197,
+    "archival_runs": 54,
+    "archival_failures": 6,
     "coverage_gaps": 0,
     "record_conflicts": 19610
   },
   "recent_runs": [
     {
-      "run_id": "run:2026-12-02T23:43:17.836532+00:00:d97ef6f4",
-      "started_at": "2026-12-02T23:43:17.836532+00:00",
-      "finished_at": "2026-12-02T23:43:51.592237+00:00",
+      "run_id": "run:2026-12-03T02:17:17.853523+00:00:94137446",
+      "started_at": "2026-12-03T02:17:17.853523+00:00",
+      "finished_at": "2026-12-03T02:17:28.845988+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T23:27:53.510621+00:00:eb3db0e0",
-      "started_at": "2026-12-02T23:27:53.510621+00:00",
-      "finished_at": "2026-12-02T23:28:35.430501+00:00",
+      "run_id": "run:2026-12-03T02:01:50.047588+00:00:0e2867eb",
+      "started_at": "2026-12-03T02:01:50.047588+00:00",
+      "finished_at": "2026-12-03T02:02:03.311092+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T23:12:18.749606+00:00:8c94d721",
-      "started_at": "2026-12-02T23:12:18.749606+00:00",
-      "finished_at": "2026-12-02T23:13:09.355047+00:00",
+      "run_id": "run:2026-12-03T01:46:17.835190+00:00:f1ecce30",
+      "started_at": "2026-12-03T01:46:17.835190+00:00",
+      "finished_at": "2026-12-03T01:46:27.739450+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T22:56:48.008586+00:00:1e850ece",
-      "started_at": "2026-12-02T22:56:48.008586+00:00",
-      "finished_at": "2026-12-02T22:57:26.404292+00:00",
+      "run_id": "run:2026-12-03T01:30:47.789520+00:00:3a411eb6",
+      "started_at": "2026-12-03T01:30:47.789520+00:00",
+      "finished_at": "2026-12-03T01:30:55.265367+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T22:41:18.080512+00:00:2690f5d6",
-      "started_at": "2026-12-02T22:41:18.080512+00:00",
-      "finished_at": "2026-12-02T22:42:12.098834+00:00",
+      "run_id": "run:2026-12-03T01:15:19.638509+00:00:0a009618",
+      "started_at": "2026-12-03T01:15:19.638509+00:00",
+      "finished_at": "2026-12-03T01:15:26.899856+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T22:25:58.323351+00:00:2489b435",
-      "started_at": "2026-12-02T22:25:58.323351+00:00",
-      "finished_at": "2026-12-02T22:26:31.965834+00:00",
+      "run_id": "run:2026-12-03T00:59:49.659403+00:00:35ab23be",
+      "started_at": "2026-12-03T00:59:49.659403+00:00",
+      "finished_at": "2026-12-03T01:00:12.429836+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T22:10:24.487199+00:00:289e24a8",
-      "started_at": "2026-12-02T22:10:24.487199+00:00",
-      "finished_at": "2026-12-02T22:10:52.082589+00:00",
+      "run_id": "run:2026-12-03T00:44:19.399401+00:00:cfbbcb01",
+      "started_at": "2026-12-03T00:44:19.399401+00:00",
+      "finished_at": "2026-12-03T00:44:33.929859+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T21:54:48.197347+00:00:9e33d2b6",
-      "started_at": "2026-12-02T21:54:48.197347+00:00",
-      "finished_at": "2026-12-02T21:55:16.200632+00:00",
+      "run_id": "run:2026-12-03T00:29:07.910511+00:00:91532d8f",
+      "started_at": "2026-12-03T00:29:07.910511+00:00",
+      "finished_at": "2026-12-03T00:29:32.612784+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T21:39:20.595138+00:00:3585a83e",
-      "started_at": "2026-12-02T21:39:20.595138+00:00",
-      "finished_at": "2026-12-02T21:40:03.536547+00:00",
-      "status": "SUCCESS",
+      "run_id": "run:2026-12-03T00:13:45.512437+00:00:0c2999ba",
+      "started_at": "2026-12-03T00:13:45.512437+00:00",
+      "finished_at": "2026-12-03T00:13:46.868641+00:00",
+      "status": "PARTIAL_FAILURE",
       "source_type": "api_cycle"
     },
     {
-      "run_id": "run:2026-12-02T21:23:58.469490+00:00:2b03dff6",
-      "started_at": "2026-12-02T21:23:58.469490+00:00",
-      "finished_at": "2026-12-02T21:24:38.086020+00:00",
+      "run_id": "run:2026-12-02T23:58:38.556274+00:00:488c133b",
+      "started_at": "2026-12-02T23:58:38.556274+00:00",
+      "finished_at": "2026-12-02T23:59:26.532292+00:00",
       "status": "SUCCESS",
       "source_type": "api_cycle"
     }
   ],
   "coverage_gaps": [],
   "recent_failures": [
+    {
+      "failure_id": "discovery_telemetry:2026-12-03T00:13:45.512437+00:00:e0ff2aff",
+      "timestamp_utc": "2026-12-03T00:13:45.512437+00:00",
+      "dataset": "discovery_telemetry",
+      "error": "[Errno 111] Connection refused",
+      "recovered_at": "2026-12-03T00:29:07.910511+00:00"
+    },
+    {
+      "failure_id": "decisions:2026-12-03T00:13:45.512437+00:00:387fd132",
+      "timestamp_utc": "2026-12-03T00:13:45.512437+00:00",
+      "dataset": "decisions",
+      "error": "[Errno 111] Connection refused",
+      "recovered_at": "2026-12-03T00:29:07.910511+00:00"
+    },
+    {
+      "failure_id": "actions:2026-12-03T00:13:45.512437+00:00:2b83ba55",
+      "timestamp_utc": "2026-12-03T00:13:45.512437+00:00",
+      "dataset": "actions",
+      "error": "[Errno 111] Connection refused",
+      "recovered_at": "2026-12-03T00:29:07.910511+00:00"
+    },
+    {
+      "failure_id": "closed_trades:2026-12-03T00:13:45.512437+00:00:59143541",
+      "timestamp_utc": "2026-12-03T00:13:45.512437+00:00",
+      "dataset": "closed_trades",
+      "error": "[Errno 111] Connection refused",
+      "recovered_at": "2026-12-03T00:29:07.910511+00:00"
+    },
+    {
+      "failure_id": "monitor_ticks:2026-12-03T00:13:45.512437+00:00:8a3bc33c",
+      "timestamp_utc": "2026-12-03T00:13:45.512437+00:00",
+      "dataset": "monitor_ticks",
+      "error": "[Errno 111] Connection refused",
+      "recovered_at": "2026-12-03T00:29:07.910511+00:00"
+    },
     {
       "failure_id": "monitor_ticks:2026-12-02T17:31:47.848798+00:00:f0dd40f6",
       "timestamp_utc": "2026-12-02T17:31:47.848798+00:00",
