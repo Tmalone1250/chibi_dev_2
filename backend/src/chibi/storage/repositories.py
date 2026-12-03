@@ -1001,6 +1001,64 @@ class RepositoriesMixin:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    def flush_alpha_batch(
+        self,
+        *,
+        decisions: list[dict[str, Any]],
+        discovery_events: list[dict[str, Any]],
+        actions: list[dict[str, Any]],
+        watchlist_entries: list[dict[str, Any]],
+        max_discovery_rows: int = 5000,
+    ) -> None:
+        """Persist alpha decisions, actions, and watchlist updates in one DuckDB transaction."""
+        with self._lock:
+            st_row = self._conn.execute(
+                "SELECT sol_balance, daily_pnl_sol, daily_start_sol FROM agent_state WHERE id = 1"
+            ).fetchone()
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                for d in decisions:
+                    self._conn.execute(
+                        "INSERT INTO decisions_log (timestamp, mint, symbol, phase, action, confidence, scores_json, rationale) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        [
+                            d["timestamp"],
+                            d["mint"],
+                            d["symbol"],
+                            d["phase"],
+                            d["action"],
+                            d["confidence"],
+                            json.dumps(d["scores"]),
+                            d["rationale"],
+                        ],
+                    )
+                cols = ACTION_LOG_COLUMNS
+                placeholders = ", ".join("?" for _ in cols)
+                cols_sql = ", ".join(cols)
+                for a in actions:
+                    row = dict(a)
+                    row.setdefault("timestamp_utc", _now_dt().isoformat())
+                    row.setdefault("bot", "solana_meme")
+                    row.setdefault("mode", "paper")
+                    row.setdefault("unit", "SOL")
+                    if st_row and (row.get("sol_equity") is None or row.get("daily_realized_sol") is None):
+                        row.setdefault("sol_equity", round(float(st_row[0]), 6))
+                        row.setdefault("daily_realized_sol", round(float(st_row[1]), 6))
+                        if row.get("circuit_breaker") is None:
+                            start = float(st_row[2] or 0.0)
+                            row["circuit_breaker"] = bool(start > 0 and (-float(st_row[1]) / start) >= 0.20)
+                    self._conn.execute(
+                        f"INSERT INTO action_log ({cols_sql}) VALUES ({placeholders})",
+                        [row.get(c) for c in cols],
+                    )
+                for entry in watchlist_entries:
+                    self._upsert_watchlist_entry_locked(entry)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        if discovery_events:
+            self.log_discovery_events_batch(discovery_events, max_rows=max_discovery_rows)
+
     def remove_from_watchlist(self, mint: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM active_watchlist WHERE mint = ?", [mint])

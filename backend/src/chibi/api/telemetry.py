@@ -85,9 +85,14 @@ def build_telemetry_router(
     decision_client: GeminiDecisionClient | None = None,
 ) -> APIRouter:
     router = APIRouter()
+    _cache: dict[str, Any] = {"ts": 0.0, "payload": None}
 
     @router.get("/api/telemetry")
     def get_telemetry() -> dict[str, Any]:
+        import time as _t
+        now_m = _t.monotonic()
+        if _cache["payload"] is not None and (now_m - float(_cache["ts"])) < 1.0:
+            return _cache["payload"]
         now_dt = utc_now()
         st = db.get_state(now=now_dt)
         default_strat = str(st.get("strategy") or "SCALPER")
@@ -279,7 +284,7 @@ def build_telemetry_router(
             else 0.0,
         }
 
-        return {
+        payload = {
             "focus_state": st["focus_state"],
             "operating_mode": st.get("operating_mode", "AUTO"),
             "execution_mode": cfg.EXECUTION_MODE,
@@ -353,5 +358,8 @@ def build_telemetry_router(
             "active_cooldowns": db.get_active_cooldowns(now=now_dt, vampire_mode=cfg.vampire_mode()),
             "updated_at": now_dt.isoformat(),
         }
+        _cache["ts"] = _t.monotonic()
+        _cache["payload"] = payload
+        return payload
 
     return router

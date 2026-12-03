@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -124,7 +125,11 @@ def _build_nodes(
                     }
                 )
         if safety_events:
-            db.log_discovery_events_batch(safety_events, max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS)
+            await asyncio.to_thread(
+                db.log_discovery_events_batch,
+                safety_events,
+                max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS,
+            )
         return {"safe_candidates": safe[: config.AI_CANDIDATE_BATCH_SIZE]}
 
     async def alpha_node(state: AgentGraphState) -> dict[str, Any]:

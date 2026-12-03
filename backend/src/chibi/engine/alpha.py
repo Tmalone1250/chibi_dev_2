@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from datetime import datetime, timezone
@@ -610,7 +611,7 @@ async def run_alpha_node(
     ai_directed_active = (not gemini_autonomous_active) and config.is_ai_directed_active()
     deterministic_strats = enabled_strats - {"GEMINI_AUTONOMOUS_ENTRY", "AI_DIRECTED_ENTRY"}
 
-    watchlist = db.get_watchlist()
+    watchlist = await asyncio.to_thread(db.get_watchlist)
     safe_mints = {
         c["mint"] for c in (state.get("safe_candidates") or []) if isinstance(c, dict) and c.get("mint")
     }
@@ -899,6 +900,10 @@ async def run_alpha_node(
 
     approved_pool: list[tuple[CandidateToken, str, AlphaDecision, dict[str, Any]]] = []
     latest_rationale = ""
+    decisions_batch: list[dict[str, Any]] = []
+    discovery_batch: list[dict[str, Any]] = []
+    actions_batch: list[dict[str, Any]] = []
+    watchlist_batch: list[dict[str, Any]] = []
 
     for entry in safe_entries:
         mint = entry["mint"]
@@ -1167,56 +1172,57 @@ async def run_alpha_node(
             **dec.model_dump(),
             "last_vamp_strike_assessment_id": last_strike_assess_id,
         }
-        db.log_decision(
-            mint=mint,
-            symbol=cand.symbol,
-            phase="ENTRY",
-            action=dec.action,
-            confidence=dec.action_confidence,
-            scores=scores_payload,
-            rationale=dec.rationale,
-            now=now_dt,
+        decisions_batch.append(
+            {
+                "timestamp": now_dt.isoformat(),
+                "mint": mint,
+                "symbol": cand.symbol,
+                "phase": "ENTRY",
+                "action": dec.action,
+                "confidence": dec.action_confidence,
+                "scores": scores_payload,
+                "rationale": dec.rationale,
+            }
         )
-        db.log_discovery_events_batch(
-            [
-                {
-                    "mint": mint,
-                    "symbol": cand.symbol,
-                    "discovery_source": cand.discovery_source,
-                    "stage": "ALPHA_DECISION_1",
-                    "disposition": "APPROVED" if approved else "DEFERRED",
-                    "reason": entry_reason or dec.action,
-                    "mc_usd": cand.market_cap_usd,
-                    "liq_usd": cand.liquidity_usd,
-                    "vol_1h_usd": cand.volume_1h_usd,
-                    "pool_age_seconds": cand.pair_age_seconds,
-                    "provenance": dec.assessment_source,
-                }
-            ],
-            max_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS,
+        discovery_batch.append(
+            {
+                "mint": mint,
+                "symbol": cand.symbol,
+                "discovery_source": cand.discovery_source,
+                "stage": "ALPHA_DECISION_1",
+                "disposition": "APPROVED" if approved else "DEFERRED",
+                "reason": entry_reason or dec.action,
+                "mc_usd": cand.market_cap_usd,
+                "liq_usd": cand.liquidity_usd,
+                "vol_1h_usd": cand.volume_1h_usd,
+                "pool_age_seconds": cand.pair_age_seconds,
+                "provenance": dec.assessment_source,
+            }
         )
-        db.log_action(
-            mode=config.EXECUTION_MODE,
-            action="DECISION_1",
-            symbol=cand.symbol,
-            asset_id=mint,
-            mc_usd=cand.market_cap_usd,
-            liq_usd=cand.liquidity_usd,
-            soak_minutes=round(soak_sec / 60.0, 2),
-            rsi=sig.rsi_5m,
-            leg2_score=leg2_score,
-            narrative_score=dec.narrative_strength,
-            momentum_score=dec.momentum_quality,
-            vamp_score=dec.is_copycat_vamp,
-            buy_confidence=dec.action_confidence,
-            breakout_score=sig.breakout_telemetry.score if sig.breakout_telemetry else None,
-            breakout_state=sig.breakout_telemetry.state if sig.breakout_telemetry else None,
-            strategy=chosen_strategy if approved else ("AI_DIRECTED_ENTRY" if ai_directed_active else sig.setup_type),
-            reason=entry_reason,
-            pair_address=cand.pair_address,
-            dex_id=cand.dex_id,
+        actions_batch.append(
+            {
+                "mode": config.EXECUTION_MODE,
+                "action": "DECISION_1",
+                "symbol": cand.symbol,
+                "asset_id": mint,
+                "mc_usd": cand.market_cap_usd,
+                "liq_usd": cand.liquidity_usd,
+                "soak_minutes": round(soak_sec / 60.0, 2),
+                "rsi": sig.rsi_5m,
+                "leg2_score": leg2_score,
+                "narrative_score": dec.narrative_strength,
+                "momentum_score": dec.momentum_quality,
+                "vamp_score": dec.is_copycat_vamp,
+                "buy_confidence": dec.action_confidence,
+                "breakout_score": sig.breakout_telemetry.score if sig.breakout_telemetry else None,
+                "breakout_state": sig.breakout_telemetry.state if sig.breakout_telemetry else None,
+                "strategy": chosen_strategy if approved else ("AI_DIRECTED_ENTRY" if ai_directed_active else sig.setup_type),
+                "reason": entry_reason,
+                "pair_address": cand.pair_address,
+                "dex_id": cand.dex_id,
+            }
         )
-        db.upsert_watchlist_entry(
+        watchlist_batch.append(
             {
                 **entry,
                 "vamp_strikes": vamp_strikes,
@@ -1245,8 +1251,16 @@ async def run_alpha_node(
             entry_reason,
         )
 
+    await asyncio.to_thread(
+        db.flush_alpha_batch,
+        decisions=decisions_batch,
+        discovery_events=discovery_batch,
+        actions=actions_batch,
+        watchlist_entries=watchlist_batch,
+        max_discovery_rows=config.DISCOVERY_TELEMETRY_MAX_ROWS,
+    )
     if latest_rationale:
-        db.set_last_decision_rationale(latest_rationale)
+        await asyncio.to_thread(db.set_last_decision_rationale, latest_rationale)
 
     if not approved_pool:
         return {"pending_order": None, "last_decision_rationale": latest_rationale}
