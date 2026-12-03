@@ -1145,22 +1145,28 @@ class RepositoriesMixin:
         placeholders = ", ".join("?" for _ in cols)
         cols_sql = ", ".join(cols)
         with self._lock:
-            for r in rows:
-                self._conn.execute(
-                    f"INSERT INTO monitor_ticks ({cols_sql}) VALUES ({placeholders})",
-                    [r.get(c) for c in cols],
-                )
-            if max_rows > 0:
-                self._conn.execute(
-                    f"""
-                    DELETE FROM monitor_ticks
-                    WHERE id NOT IN (
-                        SELECT id FROM monitor_ticks
-                        ORDER BY id DESC
-                        LIMIT {int(max_rows)}
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                for r in rows:
+                    self._conn.execute(
+                        f"INSERT INTO monitor_ticks ({cols_sql}) VALUES ({placeholders})",
+                        [r.get(c) for c in cols],
                     )
-                    """
-                )
+                if max_rows > 0:
+                    self._conn.execute(
+                        f"""
+                        DELETE FROM monitor_ticks
+                        WHERE id NOT IN (
+                            SELECT id FROM monitor_ticks
+                            ORDER BY id DESC
+                            LIMIT {int(max_rows)}
+                        )
+                        """
+                    )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
 
     def get_monitor_ticks(self, *, limit: int = 1000) -> list[dict[str, Any]]:
         cols_sql = ", ".join(MONITOR_TICK_COLUMNS)
@@ -2193,52 +2199,58 @@ class RepositoriesMixin:
             return
         now_iso = _now_dt().isoformat()
         with self._lock:
-            for ev in events:
-                self._conn.execute(
-                    """
-                    INSERT INTO discovery_telemetry (
-                        timestamp_utc, mint, symbol, discovery_source, stage, disposition,
-                        reason, mc_usd, liq_usd, vol_1h_usd, pool_age_seconds, rank_score,
-                        provenance, thresholds_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [
-                        ev.get("timestamp_utc") or now_iso,
-                        ev["mint"],
-                        ev.get("symbol") or "",
-                        ev.get("discovery_source") or "UNKNOWN",
-                        ev["stage"],
-                        ev["disposition"],
-                        ev["reason"],
-                        ev.get("mc_usd"),
-                        ev.get("liq_usd"),
-                        ev.get("vol_1h_usd"),
-                        ev.get("pool_age_seconds"),
-                        ev.get("rank_score"),
-                        ev.get("provenance") or "",
-                        json.dumps(ev.get("thresholds") or {}),
-                    ],
-                )
-            # Bounded retention: archive & prune oldest rows beyond max_rows
             to_archive: list[dict[str, Any]] = []
-            cnt_row = self._conn.execute("SELECT COUNT(*) FROM discovery_telemetry").fetchone()
-            total = int(cnt_row[0] or 0) if cnt_row else 0
-            if total > max_rows:
-                cutoff_row = self._conn.execute(
-                    "SELECT id FROM discovery_telemetry ORDER BY id DESC OFFSET ? LIMIT 1",
-                    [max_rows - 1],
-                ).fetchone()
-                if cutoff_row is not None:
-                    cutoff_id = int(cutoff_row[0])
-                    archive_dir = getattr(self, "archive_dir", None)
-                    if archive_dir:
-                        cols_sql = ", ".join(DISCOVERY_TELEMETRY_COLUMNS)
-                        old_rows = self._conn.execute(
-                            f"SELECT {cols_sql} FROM discovery_telemetry WHERE id < ? ORDER BY id ASC",
-                            [cutoff_id],
-                        ).fetchall()
-                        to_archive = [dict(zip(DISCOVERY_TELEMETRY_COLUMNS, r)) for r in old_rows]
-                    self._conn.execute("DELETE FROM discovery_telemetry WHERE id < ?", [cutoff_id])
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                for ev in events:
+                    self._conn.execute(
+                        """
+                        INSERT INTO discovery_telemetry (
+                            timestamp_utc, mint, symbol, discovery_source, stage, disposition,
+                            reason, mc_usd, liq_usd, vol_1h_usd, pool_age_seconds, rank_score,
+                            provenance, thresholds_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [
+                            ev.get("timestamp_utc") or now_iso,
+                            ev["mint"],
+                            ev.get("symbol") or "",
+                            ev.get("discovery_source") or "UNKNOWN",
+                            ev["stage"],
+                            ev["disposition"],
+                            ev["reason"],
+                            ev.get("mc_usd"),
+                            ev.get("liq_usd"),
+                            ev.get("vol_1h_usd"),
+                            ev.get("pool_age_seconds"),
+                            ev.get("rank_score"),
+                            ev.get("provenance") or "",
+                            json.dumps(ev.get("thresholds") or {}),
+                        ],
+                    )
+                # Bounded retention: archive & prune oldest rows beyond max_rows
+                cnt_row = self._conn.execute("SELECT COUNT(*) FROM discovery_telemetry").fetchone()
+                total = int(cnt_row[0] or 0) if cnt_row else 0
+                if total > max_rows:
+                    cutoff_row = self._conn.execute(
+                        "SELECT id FROM discovery_telemetry ORDER BY id DESC OFFSET ? LIMIT 1",
+                        [max_rows - 1],
+                    ).fetchone()
+                    if cutoff_row is not None:
+                        cutoff_id = int(cutoff_row[0])
+                        archive_dir = getattr(self, "archive_dir", None)
+                        if archive_dir:
+                            cols_sql = ", ".join(DISCOVERY_TELEMETRY_COLUMNS)
+                            old_rows = self._conn.execute(
+                                f"SELECT {cols_sql} FROM discovery_telemetry WHERE id < ? ORDER BY id ASC",
+                                [cutoff_id],
+                            ).fetchall()
+                            to_archive = [dict(zip(DISCOVERY_TELEMETRY_COLUMNS, r)) for r in old_rows]
+                        self._conn.execute("DELETE FROM discovery_telemetry WHERE id < ?", [cutoff_id])
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
         if to_archive:
             archive_dir = getattr(self, "archive_dir", None)
             if archive_dir:
