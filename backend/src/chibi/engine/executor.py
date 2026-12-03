@@ -182,7 +182,7 @@ async def _execute_buy(
         required_sol=required_sol,
         max_lane_positions=max_lane,
         max_open_positions=config.MAX_OPEN_POSITIONS,
-        daily_max_loss_pct=config.DAILY_MAX_LOSS_PCT,
+        daily_max_loss_pct=config.effective_daily_max_loss_pct(),
         tx_fee_sol=config.PAPER_TX_FEE_SOL if mode == "paper" else 0.0,
         is_reentry_same_mint=order.is_reentry_same_mint,
         is_manual_entry=(order.entry_origin == "MANUAL"),

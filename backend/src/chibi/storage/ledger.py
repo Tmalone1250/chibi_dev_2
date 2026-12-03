@@ -158,7 +158,7 @@ class StateLedger:
         required_sol: float,
         max_lane_positions: int,
         max_open_positions: int,
-        daily_max_loss_pct: float,
+        daily_max_loss_pct: Optional[float],
         tx_fee_sol: float = 0.0,
         is_reentry_same_mint: bool = False,
         is_manual_entry: bool = False,
@@ -198,7 +198,7 @@ class StateLedger:
             sol_bal = float(st["sol_balance"])
 
             # 2. Daily max loss circuit breaker
-            if daily_start > 0 and daily_pnl <= -(daily_start * daily_max_loss_pct) + 1e-12:
+            if daily_max_loss_pct is not None and daily_start > 0 and daily_pnl <= -(daily_start * daily_max_loss_pct) + 1e-12:
                 return None, "DAILY_MAX_LOSS_HIT"
 
             # 3. Merge durable active order_intents with in-memory reservations

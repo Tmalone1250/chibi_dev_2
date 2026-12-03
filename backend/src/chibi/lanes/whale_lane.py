@@ -85,7 +85,8 @@ async def run_whale_lane_tick(
 
     daily_start = float(st["daily_start_sol"])
     daily_pnl = float(st["daily_pnl_sol"])
-    if daily_start > 0 and (-daily_pnl / daily_start) >= config.DAILY_MAX_LOSS_PCT:
+    eff_daily_loss = config.effective_daily_max_loss_pct()
+    if eff_daily_loss is not None and daily_start > 0 and (-daily_pnl / daily_start) >= eff_daily_loss:
         return {"whale_positions": whale_positions}
     if float(st["sol_balance"]) < config.WHALE_POSITION_SOL:
         return {"whale_positions": whale_positions}

@@ -109,7 +109,8 @@ def build_telemetry_router(
 
         daily_start = float(st.get("daily_start_sol") or cfg.PAPER_STARTING_SOL)
         daily_pnl = float(st.get("daily_pnl_sol") or 0.0)
-        daily_loss_hit = daily_start > 0 and (-daily_pnl / daily_start) >= cfg.DAILY_MAX_LOSS_PCT
+        eff_daily_loss = cfg.effective_daily_max_loss_pct()
+        daily_loss_hit = bool(eff_daily_loss is not None and daily_start > 0 and (-daily_pnl / daily_start) >= eff_daily_loss)
 
         active_social = db.get_active_social_signals(ttl_minutes=cfg.X_SIGNAL_TTL_MINUTES, now=now_dt)
         active_whales = db.get_active_whale_signals(ttl_minutes=cfg.WHALE_SIGNAL_TTL_MINUTES, min_buys=1, now=now_dt)

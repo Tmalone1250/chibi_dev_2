@@ -316,3 +316,37 @@ async def test_paper_experimental_price_impact_cap_blocks_and_logs() -> None:
     actions = [r[0] for r in db._conn.execute("SELECT action FROM action_log").fetchall()]
     assert "IMPACT_BLOCKED" in actions
     db.close()
+
+
+def test_paper_daily_max_loss_halt_disabled_while_live_enforced() -> None:
+    db = AgentDatabase(":memory:")
+    db.get_state()
+    db._conn.execute("UPDATE agent_state SET daily_start_sol = 1.0, daily_pnl_sol = -0.50, sol_balance = 0.50 WHERE id = 1")
+    ledger = StateLedger(db)
+
+    cfg_paper = _cfg(EXECUTION_MODE="paper", DAILY_MAX_LOSS_PCT=0.20, PAPER_DISABLE_DAILY_MAX_LOSS_HALT=True)
+    assert cfg_paper.effective_daily_max_loss_pct() is None
+    res, err = ledger.reserve_buy_slot(
+        mint=MINT_A,
+        lane="chart_slot",
+        required_sol=0.10,
+        max_open_positions=6,
+        max_lane_positions=3,
+        daily_max_loss_pct=cfg_paper.effective_daily_max_loss_pct(),
+    )
+    assert res is not None and err is None
+    ledger.release_buy_reservation(res.reservation_id)
+    assert db.get_state()["daily_pnl_sol"] == pytest.approx(-0.50)
+
+    cfg_live = _cfg(EXECUTION_MODE="live", DAILY_MAX_LOSS_PCT=0.20, PAPER_DISABLE_DAILY_MAX_LOSS_HALT=True)
+    assert cfg_live.effective_daily_max_loss_pct() == pytest.approx(0.20)
+    res_live, err_live = ledger.reserve_buy_slot(
+        mint=MINT_A,
+        lane="chart_slot",
+        required_sol=0.10,
+        max_open_positions=6,
+        max_lane_positions=3,
+        daily_max_loss_pct=cfg_live.effective_daily_max_loss_pct(),
+    )
+    assert res_live is None and err_live == "DAILY_MAX_LOSS_HIT"
+    db.close()

@@ -171,10 +171,11 @@ async def run_scanner_node(
     now_ts = now_dt.timestamp()
     st = db.get_state(now=now_dt)
 
-    # Daily loss circuit breaker
+    # Daily loss circuit breaker (disabled in paper when PAPER_DISABLE_DAILY_MAX_LOSS_HALT=True; always active in live)
     daily_start = float(st["daily_start_sol"])
     daily_pnl = float(st["daily_pnl_sol"])
-    if daily_start > 0 and (-daily_pnl / daily_start) >= config.DAILY_MAX_LOSS_PCT:
+    eff_daily_loss = config.effective_daily_max_loss_pct()
+    if eff_daily_loss is not None and daily_start > 0 and (-daily_pnl / daily_start) >= eff_daily_loss:
         db.log_action(
             mode=config.EXECUTION_MODE,
             action="CIRCUIT_BREAKER",

@@ -97,6 +97,7 @@ class AgentConfig(BaseSettings):
     WATCH_TIMEOUT_MINUTES: float = 20.0
     WATCH_MAX_BLEED_PCT: float = 0.25
     DAILY_MAX_LOSS_PCT: float = 0.20
+    PAPER_DISABLE_DAILY_MAX_LOSS_HALT: bool = True
 
     # --- Scanner, Watchlist & Scalper ---
     MAX_WATCH_BATCH: int = 5
@@ -392,6 +393,12 @@ class AgentConfig(BaseSettings):
         if self.EXECUTION_MODE != "paper":
             return (self.MIN_MC_USD, self.MAX_MC_USD)
         return (self.AI_DIRECTED_MIN_MC_USD, self.AI_DIRECTED_MAX_MC_USD)
+
+    def effective_daily_max_loss_pct(self) -> Optional[float]:
+        """Temporarily disable daily max loss entry halt in paper mode when configured; always enforced in live."""
+        if self.EXECUTION_MODE == "paper" and self.PAPER_DISABLE_DAILY_MAX_LOSS_HALT:
+            return None
+        return self.DAILY_MAX_LOSS_PCT
 
     def effective_max_entry_price_impact_pct(self) -> Optional[float]:
         """Use explicit MAX_ENTRY_PRICE_IMPACT_PCT if set, else paper experimental 1.5% cap in paper mode."""
