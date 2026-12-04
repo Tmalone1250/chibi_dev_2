@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 import httpx
 
-from chibi.config import AgentConfig
+from chibi.config import TerminalConfig
 from chibi.domain.pool_identity import SYSTEM_PROGRAM_ID, USDC_MINT, USDT_MINT, WSOL_MINT
 
 logger = logging.getLogger("chibi.clients.helius")
@@ -24,7 +24,7 @@ WEBHOOK_SIG_TTL_SECONDS = 1800.0
 MAX_HELIUS_INSIDER_PAGES = 5
 
 
-def verify_helius_auth(authorization: Optional[str], config: AgentConfig) -> bool:
+def verify_helius_auth(authorization: Optional[str], config: TerminalConfig) -> bool:
     expected = config.HELIUS_AUTH_HEADER.strip()
     if not expected:
         return True
@@ -139,7 +139,7 @@ def parse_helius_swap_event(
 class HeliusClient:
     """Cached Helius wallet roster + deduplicated webhook processor + pool tx paginator."""
 
-    def __init__(self, config: AgentConfig) -> None:
+    def __init__(self, config: TerminalConfig) -> None:
         self._config = config
         self._roster_cache: list[str] = []
         self._roster_fetched_at: float = 0.0
@@ -147,10 +147,8 @@ class HeliusClient:
         self._recent_sigs: dict[str, float] = {}
 
     def get_cached_roster_fast(self) -> list[str]:
-        """Non-blocking helper for telemetry polls: returns cached roster or configured fallback."""
-        if self._roster_cache:
-            return list(self._roster_cache)
-        return self._config.configured_whale_wallets()[:MAX_ROSTER_WALLETS]
+        """Non-blocking helper returning cached wallet roster."""
+        return list(self._roster_cache)
 
     async def fetch_tracked_wallets(
         self,
@@ -159,7 +157,7 @@ class HeliusClient:
         force_refresh: bool = False,
     ) -> list[str]:
         now = time.time()
-        fallback = self._config.configured_whale_wallets()[:MAX_ROSTER_WALLETS]
+        fallback: list[str] = []
         if not self._config.HELIUS_API_KEY:
             self._roster_cache = fallback
             return list(fallback)

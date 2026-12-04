@@ -1,19 +1,42 @@
-"""Strict Solana pool identity validation and pinning helpers."""
+"""Strict Solana pool identity validation and pinning helpers (pure Python, no signing libs)."""
 
 from __future__ import annotations
 
 from typing import Optional
-
-from solders.pubkey import Pubkey
 
 SYSTEM_PROGRAM_ID = "11111111111111111111111111111111"
 WSOL_MINT = "So11111111111111111111111111111111111111112"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 
+_BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_BASE58_INDEX = {ch: idx for idx, ch in enumerate(_BASE58_ALPHABET)}
+
 _PLACEHOLDER_VALUES = frozenset(
     {"", "none", "null", "unknown", "n/a", "na", "undefined", "0"}
 )
+
+
+def _b58decode(value: str) -> bytes:
+    """Decode a Base58 string into raw bytes, preserving leading zero bytes."""
+    if not value:
+        raise ValueError("empty base58 string")
+    num = 0
+    for ch in value:
+        digit = _BASE58_INDEX.get(ch)
+        if digit is None:
+            raise ValueError(f"invalid base58 character: {ch!r}")
+        num = num * 58 + digit
+
+    leading_zeros = 0
+    for ch in value:
+        if ch == "1":
+            leading_zeros += 1
+        else:
+            break
+
+    raw = num.to_bytes((num.bit_length() + 7) // 8, "big") if num > 0 else b""
+    return (b"\x00" * leading_zeros) + raw
 
 
 def is_valid_pubkey(value: Optional[str]) -> bool:
@@ -23,9 +46,11 @@ def is_valid_pubkey(value: Optional[str]) -> bool:
     cleaned = value.strip()
     if cleaned.lower() in _PLACEHOLDER_VALUES:
         return False
+    if not (32 <= len(cleaned) <= 44):
+        return False
     try:
-        pk = Pubkey.from_string(cleaned)
-        return len(bytes(pk)) == 32
+        decoded = _b58decode(cleaned)
+        return len(decoded) == 32
     except Exception:
         return False
 

@@ -19,7 +19,7 @@ from chibi.clients.geckoterminal import (
     parse_retry_after_seconds,
     prune_timestamped_cache,
 )
-from chibi.config import AgentConfig
+from chibi.config import TerminalConfig
 
 logger = logging.getLogger("chibi.clients.birdeye")
 
@@ -175,7 +175,7 @@ def summarize_birdeye_trades(items: list[dict[str, Any]], *, now_ts: Optional[fl
 class BirdeyeClient:
     """Async Birdeye Data Services client with CU ceiling, RPS limiter, dedup, caching, and optional WS."""
 
-    def __init__(self, config: AgentConfig) -> None:
+    def __init__(self, config: TerminalConfig) -> None:
         self._config = config
         self._lock: Optional[asyncio.Lock] = None
         self._lock_loop_id: Optional[int] = None

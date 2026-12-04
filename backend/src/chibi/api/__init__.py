@@ -1,4 +1,4 @@
-"""FastAPI Telemetry, Export, and Webhook HTTP server."""
+"""FastAPI HTTP server for CHIBI Manual Trading Terminal."""
 
 from .app import create_app
 

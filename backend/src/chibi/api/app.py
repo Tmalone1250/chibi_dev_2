@@ -1,76 +1,82 @@
-"""FastAPI application factory with Bearer auth, CORS, and /health."""
+"""FastAPI application factory for CHIBI Manual Trading Terminal (Step 1 Foundation).
+
+Exposes ONLY application and provider health endpoints with optional Bearer token
+authentication and CORS. Contains zero trading endpoints, zero discovery pipelines,
+and zero autonomous background workers.
+"""
 
 from __future__ import annotations
 
 import hmac
 import time
-from typing import Any, Optional
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, Optional
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from chibi import __version__
-from chibi.api.exports import build_exports_router
-from chibi.api.telegram_calls import build_telegram_calls_router
-from chibi.api.telemetry import build_telemetry_router
-from chibi.api.terminal import build_terminal_router
-from chibi.api.webhooks import build_webhooks_router
 from chibi.clients.birdeye import BirdeyeClient
 from chibi.clients.geckoterminal import GeckoTerminalClient
-from chibi.clients.gemini_decisions import GeminiDecisionClient
 from chibi.clients.helius import HeliusClient
 from chibi.clients.jupiter import JupiterClient
-from chibi.config import AgentConfig, load_config
-from chibi.lanes.outcome_tracker import OutcomeTracker
-from chibi.lanes.telegram_caller_lane import TelegramCallerLane
-from chibi.storage.database import AgentDatabase
-from chibi.storage.ledger import StateLedger
-from chibi.strategies.safety_gate import SafetyGate
+from chibi.config import TerminalConfig, load_config
+from chibi.domain.models import (
+    DatabaseHealth,
+    ProvidersHealthResponse,
+    ProviderStatus,
+    SystemHealthResponse,
+)
+from chibi.storage.database import TerminalDatabase
+from chibi.storage.memory_guard import get_process_rss_mb
 
 
 def create_app(
     *,
-    config: Optional[AgentConfig] = None,
-    db: Optional[AgentDatabase] = None,
-    ledger: Optional[StateLedger] = None,
+    config: Optional[TerminalConfig] = None,
+    db: Optional[TerminalDatabase] = None,
     http_client: Optional[httpx.AsyncClient] = None,
-    jupiter: Optional[JupiterClient] = None,
-    helius: Optional[HeliusClient] = None,
-    gecko: Optional[GeckoTerminalClient] = None,
     birdeye: Optional[BirdeyeClient] = None,
-    safety_gate: Optional[SafetyGate] = None,
-    outcome_tracker: Optional[OutcomeTracker] = None,
-    decision_client: Optional[GeminiDecisionClient] = None,
-    telegram_caller_lane: Optional[TelegramCallerLane] = None,
+    gecko: Optional[GeckoTerminalClient] = None,
+    helius: Optional[HeliusClient] = None,
+    jupiter: Optional[JupiterClient] = None,
 ) -> FastAPI:
+    """Construct the clean Step 1 FastAPI application."""
     cfg = config or load_config()
-    database = db or AgentDatabase(
-        db_path=cfg.DUCKDB_PATH,
-        starting_sol=cfg.PAPER_STARTING_SOL,
+    owns_db = db is None
+    database = db or TerminalDatabase(
+        db_path=cfg.TERMINAL_DUCKDB_PATH,
         memory_limit=cfg.DUCKDB_MEMORY_LIMIT,
         threads=cfg.DUCKDB_THREADS,
     )
-    state_ledger = ledger or StateLedger(database)
-    jupiter_client = jupiter or JupiterClient(cfg)
-    helius_client = helius or HeliusClient(cfg)
-    gecko_client = gecko or GeckoTerminalClient(cfg)
-    safety = safety_gate or SafetyGate(cfg, jupiter_client)
-    tracker = outcome_tracker or OutcomeTracker(database)
+    owns_http = http_client is None
     shared_http: dict[str, Optional[httpx.AsyncClient]] = {"client": http_client}
+
+    birdeye_client = birdeye or BirdeyeClient(cfg)
+    gecko_client = gecko or GeckoTerminalClient(cfg)
+    helius_client = helius or HeliusClient(cfg)
+    jupiter_client = jupiter or JupiterClient(cfg)
     started_at = time.monotonic()
 
-    def get_http_client() -> httpx.AsyncClient:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if shared_http["client"] is None or shared_http["client"].is_closed:
             shared_http["client"] = httpx.AsyncClient(
                 follow_redirects=True,
                 timeout=15.0,
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
             )
-        return shared_http["client"]
+        try:
+            yield
+        finally:
+            if owns_http and shared_http["client"] is not None and not shared_http["client"].is_closed:
+                await shared_http["client"].aclose()
+            if owns_db:
+                database.close()
 
-    def verify_telemetry_auth(authorization: Optional[str] = Header(default=None)) -> None:
-        expected = cfg.TELEMETRY_API_KEY.strip()
+    def verify_api_auth(authorization: Optional[str] = Header(default=None)) -> None:
+        expected = cfg.TERMINAL_API_KEY.strip()
         if not expected:
             return
         provided = (authorization or "").strip()
@@ -79,48 +85,121 @@ def create_app(
         else:
             token = provided
         if not hmac.compare_digest(token, expected):
-            raise HTTPException(status_code=401, detail="Invalid or missing telemetry API key")
+            raise HTTPException(status_code=401, detail="Invalid or missing terminal API key")
 
     app = FastAPI(
-        title="Chibi Solana Trading Agent API",
+        title="CHIBI Manual Trading Terminal API",
         version=__version__,
+        description="Step 1 clean application foundation (read-only health & market data provider readiness).",
+        lifespan=lifespan,
     )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins_list(),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
+        allow_methods=["GET", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept"],
     )
 
-    @app.get("/health")
-    def health() -> dict[str, Any]:
-        return {
-            "status": "ok",
-            "version": __version__,
-            "execution_mode": cfg.EXECUTION_MODE,
-            "hunting_lane": cfg.HUNTING_LANE,
-            "uptime_seconds": round(time.monotonic() - started_at, 1),
-            "auth_enabled": bool(cfg.TELEMETRY_API_KEY.strip()),
-        }
+    # Expose initialized read-only dependencies on app.state for inspection & tests
+    app.state.config = cfg
+    app.state.db = database
+    app.state.birdeye = birdeye_client
+    app.state.gecko = gecko_client
+    app.state.helius = helius_client
+    app.state.jupiter = jupiter_client
 
-    auth_dep = [Depends(verify_telemetry_auth)]
-    app.include_router(
-        build_telemetry_router(cfg, database, helius_client, gecko_client, birdeye=birdeye, decision_client=decision_client),
-        dependencies=auth_dep,
+    @app.get("/health", response_model=SystemHealthResponse)
+    def health() -> SystemHealthResponse:
+        db_health = DatabaseHealth(**database.health_check())
+        return SystemHealthResponse(
+            status="ok" if db_health.status == "ok" else "degraded",
+            version=__version__,
+            uptime_seconds=round(time.monotonic() - started_at, 1),
+            auth_enabled=bool(cfg.TERMINAL_API_KEY.strip()),
+            trading_authority=False,
+            autonomous_workers=0,
+            rss_mb=get_process_rss_mb(),
+            database=db_health,
+        )
+
+    @app.get(
+        "/api/v1/health/providers",
+        response_model=ProvidersHealthResponse,
+        dependencies=[Depends(verify_api_auth)],
     )
-    app.include_router(
-        build_exports_router(database),
-        dependencies=auth_dep,
-    )
-    app.include_router(
-        build_webhooks_router(cfg, database, helius_client, tracker, get_http_client, verify_telemetry_auth),
-    )
-    app.include_router(
-        build_terminal_router(cfg, database, state_ledger, jupiter_client, gecko_client, safety, get_http_client),
-    )
-    app.include_router(
-        build_telegram_calls_router(cfg, database, birdeye=birdeye, caller_lane=telegram_caller_lane),
-        dependencies=auth_dep,
-    )
+    def providers_health() -> ProvidersHealthResponse:
+        db_health = DatabaseHealth(**database.health_check())
+        birdeye_snap = birdeye_client.get_telemetry_snapshot()
+        gecko_snap = gecko_client.get_telemetry_snapshot()
+        jupiter_snap = jupiter_client.get_telemetry_snapshot()
+
+        providers = [
+            ProviderStatus(
+                name="birdeye",
+                configured=birdeye_client.is_configured,
+                requires_api_key=True,
+                base_url=cfg.BIRDEYE_BASE_URL,
+                backoff_active=birdeye_client.is_backoff_active(),
+                capabilities=["ohlcv_v3", "pair_trades", "token_overview", "token_holders", "new_listings"],
+                telemetry=birdeye_snap,
+            ),
+            ProviderStatus(
+                name="dexscreener",
+                configured=bool(cfg.DEXSCREENER_BASE_URL.strip()),
+                requires_api_key=False,
+                base_url=cfg.DEXSCREENER_BASE_URL,
+                backoff_active=False,
+                capabilities=["token_pairs", "pair_lookup", "boosts_profiles"],
+                telemetry={},
+            ),
+            ProviderStatus(
+                name="geckoterminal",
+                configured=bool(cfg.GECKOTERMINAL_BASE_URL.strip()),
+                requires_api_key=False,
+                base_url=cfg.GECKOTERMINAL_BASE_URL,
+                backoff_active=gecko_client.is_backoff_active(),
+                capabilities=["ohlcv", "trending_pools", "new_pools"],
+                telemetry=gecko_snap,
+            ),
+            ProviderStatus(
+                name="helius",
+                configured=bool(cfg.HELIUS_API_KEY.strip()),
+                requires_api_key=True,
+                base_url=cfg.HELIUS_API_BASE_URL,
+                backoff_active=False,
+                capabilities=["pool_swaps_read", "swap_parser"],
+                telemetry={"cached_roster_size": len(helius_client.get_cached_roster_fast())},
+            ),
+            ProviderStatus(
+                name="jupiter",
+                configured=bool(cfg.JUPITER_API_KEY.strip()),
+                requires_api_key=True,
+                base_url=cfg.JUPITER_SWAP_V2_BASE_URL,
+                backoff_active=bool(
+                    jupiter_snap.get("price_backoff_active") or jupiter_snap.get("discovery_backoff_active")
+                ),
+                capabilities=["token_v2_metadata", "price_v3", "shield", "read_only_quotes"],
+                telemetry=jupiter_snap,
+            ),
+            ProviderStatus(
+                name="rugcheck",
+                configured=bool(cfg.RUGCHECK_BASE_URL.strip()),
+                requires_api_key=False,
+                base_url=cfg.RUGCHECK_BASE_URL,
+                backoff_active=False,
+                capabilities=["token_safety_summary"],
+                telemetry={},
+            ),
+        ]
+
+        return ProvidersHealthResponse(
+            status="ok" if db_health.status == "ok" else "degraded",
+            version=__version__,
+            trading_authority=False,
+            rss_mb=get_process_rss_mb(),
+            database=db_health,
+            providers=providers,
+        )
+
     return app

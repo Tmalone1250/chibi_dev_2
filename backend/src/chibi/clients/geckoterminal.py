@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 import httpx
 
-from chibi.config import AgentConfig
+from chibi.config import TerminalConfig
 from chibi.storage.memory_guard import prune_timestamped_cache
 
 logger = logging.getLogger("chibi.clients.geckoterminal")
@@ -151,7 +151,7 @@ def parse_gecko_ohlcv_payload(payload: dict[str, Any]) -> list[Candle]:
 class GeckoTerminalClient:
     """Provider-wide rate-limited client for GeckoTerminal pools, OHLCV, and background enrichment."""
 
-    def __init__(self, config: AgentConfig) -> None:
+    def __init__(self, config: TerminalConfig) -> None:
         self._config = config
         self._lock: Optional[asyncio.Lock] = None
         self._lock_loop_id: Optional[int] = None

@@ -3,12 +3,11 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "chibi-agent"
-version = "2.0.0"
-description = "Autonomous Solana memecoin trading agent (LangGraph + DuckDB + FastAPI + Gemini Decisions + Jupiter V2)"
+name = "chibi-terminal"
+version = "1.0.0-alpha.1"
+description = "CHIBI Manual Solana Trading Terminal (Step 1 Foundation — FastAPI + DuckDB + Market Data Clients)"
 requires-python = ">=3.11"
 dependencies = [
-    "langgraph>=1.0.0",
     "duckdb>=1.1.0",
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
@@ -16,9 +15,6 @@ dependencies = [
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
     "python-dotenv>=1.0.1",
-    "solders>=0.21.0",
-    "google-genai>=1.0.0",
-    "Telethon>=1.46.0",
 ]
 
 [project.optional-dependencies]
@@ -28,7 +24,7 @@ dev = [
 ]
 
 [project.scripts]
-chibi-agent = "chibi.main:run"
+chibi-terminal = "chibi.main:run"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/chibi"]

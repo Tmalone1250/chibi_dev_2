@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 import httpx
 
-from chibi.config import AgentConfig
+from chibi.config import TerminalConfig
 
 logger = logging.getLogger("chibi.clients.rugcheck")
 
@@ -27,7 +27,7 @@ _RECOGNIZED_RUGCHECK_KEYS = frozenset(
 
 async def fetch_rugcheck_summary(
     client: httpx.AsyncClient,
-    config: AgentConfig,
+    config: TerminalConfig,
     mint: str,
 ) -> Optional[dict[str, Any]]:
     url = f"{config.RUGCHECK_BASE_URL.rstrip('/')}/tokens/{mint}/report/summary"

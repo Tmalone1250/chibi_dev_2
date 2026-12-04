@@ -1,5 +1,5 @@
-import { DashboardClient } from "@/components/DashboardClient";
+import { TerminalShell } from "@/components/TerminalShell";
 
 export default function HomePage() {
-  return <DashboardClient />;
+  return <TerminalShell />;
 }

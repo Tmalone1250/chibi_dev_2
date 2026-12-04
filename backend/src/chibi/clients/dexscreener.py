@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 import httpx
 
-from chibi.config import AgentConfig
+from chibi.config import TerminalConfig
 from chibi.domain.models import CandidateToken
 from chibi.domain.pool_identity import is_valid_pool_address
 
@@ -19,7 +19,7 @@ DEXSCREENER_CHUNK_SIZE = 30
 
 async def fetch_dexscreener_discovery_mints(
     client: httpx.AsyncClient,
-    config: AgentConfig,
+    config: TerminalConfig,
 ) -> tuple[list[str], dict[str, float]]:
     """Fetch trending Solana mints from DexScreener boosts/profiles/takeovers."""
     base = config.DEXSCREENER_BASE_URL.rstrip("/")
@@ -61,7 +61,7 @@ async def fetch_dexscreener_discovery_mints(
 
 async def fetch_dexscreener_pairs_batched(
     client: httpx.AsyncClient,
-    config: AgentConfig,
+    config: TerminalConfig,
     mints: list[str],
 ) -> list[dict[str, Any]]:
     """Fetch Solana pairs for mints in chunks of 30 from /tokens/v1/solana/{csv}."""
@@ -87,7 +87,7 @@ async def fetch_dexscreener_pairs_batched(
 
 async def fetch_dexscreener_pair_by_address(
     client: httpx.AsyncClient,
-    config: AgentConfig,
+    config: TerminalConfig,
     pair_address: str,
 ) -> Optional[dict[str, Any]]:
     """Fallback lookup by Solana pair address via /latest/dex/pairs/solana/{pair}."""

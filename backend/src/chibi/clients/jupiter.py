@@ -1,4 +1,7 @@
-"""Jupiter API client: Token v2 discovery/enrichment, Price v3, Ultra Shield, and Swap V2."""
+"""Jupiter read-only market data client: Token v2, Price v3, Ultra Shield, and Swap V2 quotes.
+
+Contains NO transaction signing or swap execution methods.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +12,7 @@ from typing import Any, Optional
 
 import httpx
 
-from chibi.config import AgentConfig
+from chibi.config import TerminalConfig
 from chibi.domain.pool_identity import SYSTEM_PROGRAM_ID, USDC_MINT, USDT_MINT, WSOL_MINT
 from chibi.storage.memory_guard import prune_timestamped_cache
 
@@ -33,9 +36,9 @@ MAX_MINT_CACHE_ENTRIES = 256
 
 
 class JupiterClient:
-    """Unified client for Jupiter Token v2, Price v3, Shield, and Swap V2."""
+    """Read-only client for Jupiter Token v2, Price v3, Shield, and quote lookups."""
 
-    def __init__(self, config: AgentConfig) -> None:
+    def __init__(self, config: TerminalConfig) -> None:
         self._config = config
         self._discovery_cache: dict[str, Any] = {"tokens": [], "fetched_at": 0.0, "backoff_until": 0.0}
         self._mint_cache: dict[str, dict[str, Any]] = {}
@@ -63,8 +66,6 @@ class JupiterClient:
         }
 
     async def fetch_discovery_mints(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
-        if not self._config.ENABLE_JUPITER_DISCOVERY:
-            return []
         now = time.time()
         if (now - float(self._discovery_cache["fetched_at"])) < self._config.JUPITER_POLL_CACHE_SECONDS:
             return list(self._discovery_cache["tokens"])
@@ -73,7 +74,7 @@ class JupiterClient:
 
         base = self._config.JUPITER_TOKENS_V2_BASE_URL.rstrip("/")
         endpoints = [f"{base}/toporganicscore/5m", f"{base}/toptrending/5m"]
-        max_mc = min(50_000_000.0, max(self._config.MAX_MC_USD, self._config.OBSERVATION_MAX_MC_USD))
+        max_mc = float(self._config.JUPITER_MAX_MC_USD)
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
 
@@ -244,22 +245,20 @@ class JupiterClient:
             logger.debug("Jupiter Shield batch error: %s", exc)
             return None
 
-    async def fetch_swap_order(
+    async def fetch_swap_quote(
         self,
         client: httpx.AsyncClient,
         *,
         input_mint: str,
         output_mint: str,
         amount_atomic: int,
-        taker: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
+        """Fetch a read-only Jupiter quote without wallet/taker transaction assembly."""
         params: dict[str, Any] = {
             "inputMint": input_mint,
             "outputMint": output_mint,
             "amount": str(int(amount_atomic)),
         }
-        if taker:
-            params["taker"] = taker
         url = f"{self._config.JUPITER_SWAP_V2_BASE_URL.rstrip('/')}/order"
         try:
             resp = await client.get(url, params=params, headers=self._headers(), timeout=10.0)
@@ -268,28 +267,16 @@ class JupiterClient:
             data = resp.json()
             return data if isinstance(data, dict) else None
         except Exception as exc:
-            logger.debug("Jupiter Swap V2 order error: %s", exc)
+            logger.debug("Jupiter Swap V2 quote error: %s", exc)
             return None
 
-    async def execute_swap_order(
-        self,
-        client: httpx.AsyncClient,
-        *,
-        signed_transaction: str,
-        request_id: str,
-    ) -> Optional[dict[str, Any]]:
-        url = f"{self._config.JUPITER_SWAP_V2_BASE_URL.rstrip('/')}/execute"
-        try:
-            resp = await client.post(
-                url,
-                json={"signedTransaction": signed_transaction, "requestId": request_id},
-                headers=self._headers(),
-                timeout=20.0,
-            )
-            if resp.status_code != 200:
-                return None
-            data = resp.json()
-            return data if isinstance(data, dict) else None
-        except Exception as exc:
-            logger.debug("Jupiter Swap V2 execute error: %s", exc)
-            return None
+    def get_telemetry_snapshot(self) -> dict[str, Any]:
+        """Return lightweight rate-limit and cache diagnostics."""
+        now = time.time()
+        return {
+            "configured": bool(self._config.JUPITER_API_KEY.strip()),
+            "cached_mints": len(self._mint_cache),
+            "price_backoff_active": now < self._price_backoff_until,
+            "price_429_count": self._price_429_count,
+            "discovery_backoff_active": now < float(self._discovery_cache.get("backoff_until") or 0.0),
+        }
