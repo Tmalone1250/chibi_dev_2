@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 const NAV_ITEMS = [
   { href: "/", label: "Overview" },
   { href: "/terminal", label: "Trading Terminal" },
+  { href: "/callers", label: "Callers" },
 ];
 
 export function DashboardNav() {

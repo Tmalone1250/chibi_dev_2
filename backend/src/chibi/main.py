@@ -24,6 +24,7 @@ from chibi.engine.graph import build_entry_graph, build_position_monitor_graph
 from chibi.engine.monitor import apply_ai_position_assessments
 from chibi.engine.reconciler import reconcile_unresolved_intents
 from chibi.lanes.outcome_tracker import OutcomeTracker, run_outcome_tracker_loop
+from chibi.lanes.telegram_caller_lane import TelegramCallerLane
 from chibi.lanes.whale_lane import run_whale_lane_tick
 from chibi.lanes.x_discovery import run_x_discovery_loop
 from chibi.storage.database import AgentDatabase
@@ -358,6 +359,16 @@ async def async_main() -> None:
         model=config.DECISION_MODEL,
     )
     snapshots = MarketSnapshotStore(max_points_per_mint=config.MARKET_SNAPSHOT_HISTORY_MAX_POINTS)
+    telegram_caller_lane = TelegramCallerLane(
+        config=config,
+        db=db,
+        ledger=ledger,
+        http_client=http_client,
+        jupiter=jupiter,
+        birdeye=birdeye,
+        safety_gate=safety_gate,
+        decision_client=decision_client,
+    )
 
     if config.EXECUTION_MODE == "live" and config.SOLANA_RPC_URL.strip():
         try:
@@ -385,6 +396,7 @@ async def async_main() -> None:
         safety_gate=safety_gate,
         outcome_tracker=tracker,
         decision_client=decision_client,
+        telegram_caller_lane=telegram_caller_lane,
     )
     uv_config = uvicorn.Config(
         app,
@@ -466,6 +478,13 @@ async def async_main() -> None:
             asyncio.create_task(
                 run_x_discovery_loop(config, db, http_client),
                 name="chibi-x-discovery",
+            )
+        )
+    if config.TELEGRAM_CALLER_LANE_ENABLED:
+        tasks.append(
+            asyncio.create_task(
+                telegram_caller_lane.run_forever(),
+                name="chibi-telegram-caller-lane",
             )
         )
 

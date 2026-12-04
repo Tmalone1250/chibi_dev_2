@@ -17,12 +17,18 @@ from chibi.domain.models import FocusState, PendingOrder
 from chibi.domain.pool_identity import WSOL_MINT
 from chibi.storage.database import AgentDatabase, utc_now
 from chibi.storage.ledger import StateLedger
+from chibi.storage.protection_repo import get_position_protection
 from chibi.strategies.chart_exits import (
     active_cost_basis_sol,
     compute_net_lifecycle_pnl,
     evaluate_chart_exit,
 )
 from chibi.strategies.leg2_predictor import compute_leg2_score
+from chibi.strategies.protection_engine import (
+    evaluate_price_alerts,
+    evaluate_user_protection_plan,
+    finalize_protection_execution,
+)
 from chibi.strategies.safety_gate import SafetyGate
 
 logger = logging.getLogger("chibi.engine.monitor")
@@ -147,6 +153,7 @@ async def evaluate_conditional_orders(
                 reason=f"CONDITIONAL_{order_type}",
                 rationale=f"Triggered {order_type} @ ${price_usd:.6f}",
                 entry_origin="MANUAL",
+                authorization_origin="MANUAL_USER",
                 management_ownership=str(prot.get("management_ownership") or "OPERATOR_MANAGED").upper(),  # type: ignore[arg-type]
                 entry_price_usd=price_usd,
                 stop_loss_pct=prot.get("stop_loss_pct"),
@@ -224,6 +231,7 @@ async def evaluate_conditional_orders(
                 rationale=f"Triggered {order_type} @ ${price_usd:.6f}",
                 entry_origin=str(pos.get("entry_origin") or "AI").upper(),  # type: ignore[arg-type]
                 exit_origin=exit_origin,  # type: ignore[arg-type]
+                authorization_origin="USER_CONDITIONAL_PROTECTION",
                 target_state=FocusState.SCANNING.value if is_full else FocusState.IN_POSITION.value,
                 apply_cooldown=False,
                 opened_at=pos.get("opened_at"),
@@ -643,6 +651,81 @@ async def run_position_monitor_node(
 
         # Case A: Open position (token_amount > 0)
         if int(pos.get("token_amount") or 0) > 0:
+            basis = active_cost_basis_sol(pos)
+            gross_pnl_pct_live = round(((curr_sol - basis) / basis) * 100.0, 4) if basis > 0 else None
+            if curr_price_usd is not None and curr_price_usd > 0:
+                evaluate_price_alerts(
+                    db=db,
+                    prices_by_mint={mint: curr_price_usd},
+                    pnl_pct_by_mint={mint: gross_pnl_pct_live} if gross_pnl_pct_live is not None else None,
+                    now_dt=now_dt,
+                )
+
+            # 0. Explicitly user-authorized persisted position protection plan (deterministic, paper-only)
+            user_plan = get_position_protection(db, mint=mint, position_opened_at=pos.get("opened_at"))
+            if user_plan is not None and str(user_plan.get("authorized_by") or "").upper() == "USER":
+                trig = evaluate_user_protection_plan(
+                    db=db,
+                    pos=pos,
+                    plan=user_plan,
+                    current_sol=curr_sol,
+                    current_price_usd=curr_price_usd,
+                    current_liquidity_usd=liq_usd,
+                    valuation_age_s=valuation_age_s,
+                    price_source=price_source,
+                    config=config,
+                    now_dt=now_dt,
+                    monitor_tick_id=tick_id,
+                )
+                if trig is not None:
+                    from chibi.engine.executor import execute_pending_order
+
+                    exec_res = await execute_pending_order(
+                        trig.order,
+                        config=config,
+                        db=db,
+                        ledger=ledger,
+                        http_client=http_client,
+                        jupiter=jupiter,
+                        safety_gate=safety_gate,
+                    )
+                    st_after = db.get_state(now=now_dt)
+                    pos_after = next(
+                        (
+                            p
+                            for p in (st_after.get("chart_positions") or [])
+                            if p.get("mint") == mint and p.get("opened_at") == pos.get("opened_at")
+                        ),
+                        None,
+                    )
+                    rem_after = int(pos_after.get("token_amount") or 0) if pos_after is not None else 0
+                    finalize_protection_execution(
+                        db,
+                        plan=user_plan,
+                        trigger=trig,
+                        exec_result=exec_res,
+                        remaining_tokens_after=rem_after,
+                        now_dt=now_dt,
+                    )
+                    if pos_after is not None and rem_after > 0:
+                        surviving_positions.append(pos_after)
+                    continue
+                if config.MANUAL_ONLY_EXECUTION_AUTHORITY:
+                    surviving_positions.append(pos)
+                    continue
+
+            if config.MANUAL_ONLY_EXECUTION_AUTHORITY:
+                # In manual-only authority mode, never execute strategy-imposed or AI-generated exits
+                if curr_price_usd is not None and curr_price_usd > 0:
+                    pos["current_price_usd"] = curr_price_usd
+                pos["current_sol_value"] = round(curr_sol, 6)
+                pos["peak_sol_value"] = round(max(float(pos.get("peak_sol_value") or 0.0), curr_sol), 6)
+                if gross_pnl_pct_live is not None:
+                    pos["mfe_pct"] = round(max(float(pos.get("mfe_pct") or 0.0), gross_pnl_pct_live), 2)
+                    pos["mae_pct"] = round(min(float(pos.get("mae_pct") or 0.0), gross_pnl_pct_live), 2)
+                surviving_positions.append(pos)
+                continue
+
             # 1. Deterministic protective exits ALWAYS run first (independent of AI)
             ex = evaluate_chart_exit(
                 pos,
@@ -817,7 +900,7 @@ async def run_position_monitor_node(
             continue
 
         # Case B: WATCHING_REENTRY (token_amount == 0, watch_started_at set)
-        if pos.get("watch_started_at"):
+        if pos.get("watch_started_at") and not config.MANUAL_ONLY_EXECUTION_AUTHORITY:
             run_peak = float(pos.get("run_peak_sol") or pos.get("peak_sol_value") or curr_sol)
             retrace_low = (
                 min(float(pos.get("retrace_low_sol") or curr_sol), curr_sol)

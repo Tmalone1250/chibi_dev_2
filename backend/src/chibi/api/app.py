@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from chibi import __version__
 from chibi.api.exports import build_exports_router
+from chibi.api.telegram_calls import build_telegram_calls_router
 from chibi.api.telemetry import build_telemetry_router
 from chibi.api.terminal import build_terminal_router
 from chibi.api.webhooks import build_webhooks_router
@@ -22,6 +23,7 @@ from chibi.clients.helius import HeliusClient
 from chibi.clients.jupiter import JupiterClient
 from chibi.config import AgentConfig, load_config
 from chibi.lanes.outcome_tracker import OutcomeTracker
+from chibi.lanes.telegram_caller_lane import TelegramCallerLane
 from chibi.storage.database import AgentDatabase
 from chibi.storage.ledger import StateLedger
 from chibi.strategies.safety_gate import SafetyGate
@@ -40,6 +42,7 @@ def create_app(
     safety_gate: Optional[SafetyGate] = None,
     outcome_tracker: Optional[OutcomeTracker] = None,
     decision_client: Optional[GeminiDecisionClient] = None,
+    telegram_caller_lane: Optional[TelegramCallerLane] = None,
 ) -> FastAPI:
     cfg = config or load_config()
     database = db or AgentDatabase(
@@ -115,5 +118,9 @@ def create_app(
     )
     app.include_router(
         build_terminal_router(cfg, database, state_ledger, jupiter_client, gecko_client, safety, get_http_client),
+    )
+    app.include_router(
+        build_telegram_calls_router(cfg, database, birdeye=birdeye, caller_lane=telegram_caller_lane),
+        dependencies=auth_dep,
     )
     return app

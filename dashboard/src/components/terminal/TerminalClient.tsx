@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { OperatingMode, TelemetryPayload, TerminalStatePayload } from "@/lib/types";
 import { ExpandedPositionPanel } from "./ExpandedPositionPanel";
 import { ManualOrderPanel } from "./ManualOrderPanel";
+import { PositionProtectionManager } from "./PositionProtectionManager";
 import { TerminalTables } from "./TerminalTables";
 
 const AUTHORITY_MODES: Array<{ mode: OperatingMode; label: string; desc: string }> = [
@@ -298,12 +299,22 @@ export function TerminalClient() {
             }}
           />
         </div>
-        <div className="lg:col-span-8">
+        <div className="lg:col-span-8 space-y-4">
           <ExpandedPositionPanel
             position={selectedPosition}
             paperTxFeeSol={paperTxFee}
             hardStopFloorPct={hardStopFloor}
             onActionDone={(msg) => {
+              flash("ok", msg);
+              void refreshAll();
+            }}
+          />
+          <PositionProtectionManager
+            mint={selectedPosition?.mint ?? null}
+            symbol={selectedPosition?.symbol ?? null}
+            openedAt={selectedPosition?.opened_at ?? null}
+            tokenDecimals={selectedPosition?.token_decimals ?? 6}
+            onUpdated={(msg) => {
               flash("ok", msg);
               void refreshAll();
             }}

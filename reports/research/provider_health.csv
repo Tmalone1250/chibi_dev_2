@@ -1,4 +1,4 @@
 provider,observations,rate_limited_count,avg_latency_ms,last_observed_at
-birdeye,66,0,,2026-12-03T17:00:47.791752+00:00
-geckoterminal,91,70,,2026-12-03T17:00:47.791752+00:00
-gemini,91,0,441.3,2026-12-03T17:00:47.791752+00:00
+birdeye,97,0,,2026-12-04T01:00:06.935122+00:00
+geckoterminal,122,97,,2026-12-04T01:00:06.935122+00:00
+gemini,122,0,423.37,2026-12-04T01:00:06.935122+00:00

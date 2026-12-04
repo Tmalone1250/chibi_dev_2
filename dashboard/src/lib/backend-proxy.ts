@@ -318,12 +318,12 @@ export async function proxyOperatorJson(
   req: Request,
   path: string,
   options?: {
-    method?: "GET" | "POST" | "PATCH" | "DELETE";
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     search?: string;
     timeoutMs?: number;
   },
 ): Promise<Response> {
-  const method = (options?.method ?? req.method.toUpperCase()) as "GET" | "POST" | "PATCH" | "DELETE";
+  const method = (options?.method ?? req.method.toUpperCase()) as "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
   if (!isSameOriginMutation(req)) {
     return errorResponse("CSRF_REJECTED", "Cross-origin operator mutation rejected.", 403);
@@ -358,7 +358,7 @@ export async function proxyOperatorJson(
   }
 
   let bodyText: string | undefined;
-  if (method === "POST" || method === "PATCH") {
+  if (method === "POST" || method === "PATCH" || method === "PUT") {
     try {
       const raw = await req.text();
       if (raw.trim()) {

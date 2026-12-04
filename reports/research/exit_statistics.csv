@@ -1,4 +1,4 @@
 exit_category,exit_origin,closed_trades,known_pnl_trades,wins,net_pnl_sol,avg_hold_seconds
-PROTECTIVE,AI,34,34,10,-0.537219,252.3
+PROTECTIVE,AI,35,35,10,-0.551313,248.7
 MANUAL,MANUAL,3,3,1,0.049489,674.4
 AI_DISCRETIONARY,AI,2,2,0,-0.019634,2593.1

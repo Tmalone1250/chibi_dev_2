@@ -18,6 +18,8 @@ build/
 *.duckdb
 *.duckdb.wal
 *.duckdb.tmp
+*.session
+*.session-journal
 data/
 backend/data/research/
 reports/telemetry_archive/*.csv

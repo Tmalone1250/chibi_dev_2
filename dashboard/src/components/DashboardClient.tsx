@@ -5,6 +5,7 @@ import { ActiveTradesTable } from "@/components/ActiveTradesTable";
 import { CandidateAndDecisionsRow } from "@/components/CandidateAndDecisionsRow";
 import { ClosedLifecyclesTable } from "@/components/ClosedLifecyclesTable";
 import { SelectedPositionPanel } from "@/components/SelectedPositionPanel";
+import { PositionProtectionManager } from "@/components/terminal/PositionProtectionManager";
 import {
   type ConnectionState,
   WorkstationHeader,
@@ -116,6 +117,14 @@ export function DashboardClient() {
       {vm ? (
         <>
           <SelectedPositionPanel position={selectedPosition} vm={vm} stale={isStale} />
+
+          {selectedPosition ? (
+            <PositionProtectionManager
+              mint={selectedPosition.mint}
+              symbol={selectedPosition.symbol}
+              openedAt={selectedPosition.openedAt ?? null}
+            />
+          ) : null}
 
           <ActiveTradesTable
             positions={vm.positions}

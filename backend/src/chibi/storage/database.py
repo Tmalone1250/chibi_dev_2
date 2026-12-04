@@ -494,6 +494,99 @@ class AgentDatabase(RepositoriesMixin):
                 )
                 """
             )
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS telegram_callers (
+                    id VARCHAR PRIMARY KEY,
+                    chat_identifier VARCHAR UNIQUE NOT NULL,
+                    display_name VARCHAR NOT NULL,
+                    mode VARCHAR NOT NULL DEFAULT 'SHADOW',
+                    notes VARCHAR,
+                    created_at_utc TIMESTAMP NOT NULL,
+                    updated_at_utc TIMESTAMP NOT NULL
+                )
+                """
+            )
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS telegram_calls (
+                    id VARCHAR PRIMARY KEY,
+                    caller_id VARCHAR NOT NULL,
+                    chat_identifier VARCHAR NOT NULL,
+                    message_id BIGINT NOT NULL,
+                    mint VARCHAR NOT NULL,
+                    symbol VARCHAR,
+                    called_at_utc TIMESTAMP NOT NULL,
+                    received_at_utc TIMESTAMP NOT NULL,
+                    call_age_seconds DOUBLE NOT NULL,
+                    caller_mode_at_call VARCHAR NOT NULL,
+                    status VARCHAR NOT NULL,
+                    birdeye_snapshot_json VARCHAR,
+                    safety_verdict_json VARCHAR,
+                    decision_verdict VARCHAR,
+                    decision_confidence DOUBLE,
+                    decision_reason VARCHAR,
+                    trade_id VARCHAR,
+                    raw_message_snippet VARCHAR NOT NULL
+                )
+                """
+            )
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS position_protections (
+                    protection_id VARCHAR PRIMARY KEY,
+                    mint VARCHAR NOT NULL,
+                    position_opened_at VARCHAR NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    authorized_by VARCHAR NOT NULL DEFAULT 'USER',
+                    config_version INTEGER NOT NULL DEFAULT 1,
+                    status VARCHAR NOT NULL DEFAULT 'ACTIVE',
+                    remaining_quantity_atomic BIGINT NOT NULL DEFAULT 0,
+                    peak_price_usd DOUBLE,
+                    peak_sol_value DOUBLE,
+                    peak_net_pnl_pct DOUBLE,
+                    config_json VARCHAR NOT NULL,
+                    state_json VARCHAR NOT NULL,
+                    warnings_json VARCHAR NOT NULL DEFAULT '[]',
+                    last_evaluated_at VARCHAR,
+                    last_error VARCHAR,
+                    created_at VARCHAR NOT NULL,
+                    updated_at VARCHAR NOT NULL,
+                    UNIQUE (mint, position_opened_at)
+                )
+                """
+            )
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS protection_presets (
+                    preset_id VARCHAR PRIMARY KEY,
+                    name VARCHAR UNIQUE NOT NULL,
+                    description VARCHAR,
+                    config_json VARCHAR NOT NULL,
+                    is_system_template BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at VARCHAR NOT NULL,
+                    updated_at VARCHAR NOT NULL
+                )
+                """
+            )
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS price_alerts (
+                    alert_id VARCHAR PRIMARY KEY,
+                    mint VARCHAR NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    position_opened_at VARCHAR,
+                    condition_type VARCHAR NOT NULL,
+                    threshold_value DOUBLE NOT NULL,
+                    note VARCHAR,
+                    status VARCHAR NOT NULL DEFAULT 'ACTIVE',
+                    triggered_at VARCHAR,
+                    triggered_price_usd DOUBLE,
+                    created_at VARCHAR NOT NULL,
+                    updated_at VARCHAR NOT NULL
+                )
+                """
+            )
 
     def _ensure_initial_state(self, *, starting_sol: float) -> None:
         now_dt = utc_now()

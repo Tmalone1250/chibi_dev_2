@@ -137,10 +137,19 @@ async def _execute_buy(
     now_iso: str,
     mode: str,
 ) -> dict[str, Any]:
+    if order.authorization_origin == "USER_CONDITIONAL_PROTECTION":
+        return {"executed": False, "reason": "PROTECTION_BUY_PROHIBITED"}
+    if config.MANUAL_ONLY_EXECUTION_AUTHORITY:
+        if mode != "paper":
+            return {"executed": False, "reason": "MANUAL_TERMINAL_PAPER_ONLY"}
+        if order.entry_origin != "MANUAL" or order.authorization_origin != "MANUAL_USER":
+            return {"executed": False, "reason": "AUTONOMOUS_BUY_PROHIBITED"}
     if order.strategy == "GEMINI_AUTONOMOUS_ENTRY" and mode != "paper":
         return {"executed": False, "reason": "GEMINI_AUTONOMOUS_PAPER_ONLY"}
     if order.strategy == "AI_DIRECTED_ENTRY" and mode != "paper":
         return {"executed": False, "reason": "AI_DIRECTED_PAPER_ONLY"}
+    if order.strategy == "TELEGRAM_CALLER" and mode != "paper":
+        return {"executed": False, "reason": "TELEGRAM_CALLER_PAPER_ONLY"}
     if order.override_strategy_cooldown and mode != "paper":
         return {"executed": False, "reason": "COOLDOWN_OVERRIDE_PAPER_ONLY"}
     if order.lane == "chart_slot" and order.strategy == "BREAKOUT_IGNITION":
@@ -343,6 +352,8 @@ async def _execute_buy(
             dex_id=order.dex_id,
             pool_identity_status=resolve_pool_identity_status(order.pair_address, order.mint),  # type: ignore[arg-type]
             strategy=order.strategy,
+            caller_id=order.caller_id,
+            caller_name=order.caller_name,
             triggering_wallets=list(order.triggering_wallets),
             opened_at=now_iso,
             token_amount=out_amount,
@@ -470,7 +481,24 @@ async def _execute_buy(
             order.strategy,
             tx_sig,
         )
-        return {"executed": True, "side": "BUY", "tx_signature": tx_sig, "state": st}
+        trade_id_out: Optional[str] = None
+        try:
+            with db._lock:
+                trow = db._conn.execute(
+                    "SELECT id FROM trades WHERE mint = ? AND side = 'BUY' AND opened_at = ? ORDER BY id DESC LIMIT 1",
+                    [order.mint, now_iso],
+                ).fetchone()
+                if trow is not None:
+                    trade_id_out = str(trow[0])
+        except Exception:
+            trade_id_out = None
+        return {
+            "executed": True,
+            "side": "BUY",
+            "tx_signature": tx_sig,
+            "trade_id": trade_id_out,
+            "state": st,
+        }
     finally:
         if not released:
             ledger.release_buy_reservation(res.reservation_id)
@@ -488,6 +516,13 @@ async def _execute_exit(
     now_iso: str,
     mode: str,
 ) -> dict[str, Any]:
+    if config.MANUAL_ONLY_EXECUTION_AUTHORITY:
+        if mode != "paper":
+            return {"executed": False, "reason": "MANUAL_TERMINAL_PAPER_ONLY"}
+        is_manual_sell = order.exit_origin == "MANUAL" and order.authorization_origin in ("MANUAL_USER", "AUTONOMOUS")
+        is_user_prot = order.authorization_origin == "USER_CONDITIONAL_PROTECTION"
+        if not (is_manual_sell or is_user_prot):
+            return {"executed": False, "reason": "AUTONOMOUS_EXIT_PROHIBITED"}
     st_before = db.get_state(now=now_dt)
     lane_list = st_before["chart_positions"] if order.lane == "chart_slot" else st_before["whale_positions"]
     existing_pos = next(
@@ -500,7 +535,10 @@ async def _execute_exit(
         side=order.side,  # type: ignore[arg-type]
         opened_at=order.opened_at,
         caller_pos=existing_pos,
-        allow_repeat_partial=(order.exit_origin == "MANUAL"),
+        allow_repeat_partial=(
+            order.exit_origin == "MANUAL"
+            or order.authorization_origin == "USER_CONDITIONAL_PROTECTION"
+        ),
     )
     if blocked or guard is None or existing_pos is None:
         return {"executed": False, "reason": "DUPLICATE_OR_MISSING_EXIT"}

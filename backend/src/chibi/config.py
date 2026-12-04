@@ -281,6 +281,21 @@ class AgentConfig(BaseSettings):
     WHALE_MIN_BREAKOUT_SCORE: int = 50
     WHALE_BLOCK_EXTENDED: bool = True
 
+    # --- Telegram Caller Lane (TELEGRAM_CALLER, opt-in paper-only) ---
+    TELEGRAM_CALLER_LANE_ENABLED: bool = False
+    TELEGRAM_API_ID: Optional[int] = None
+    TELEGRAM_API_HASH: Optional[str] = None
+    TELEGRAM_SESSION_PATH: str = "backend/data/telegram_caller.session"
+    TELEGRAM_CALL_STALE_SECONDS: int = 60
+    TELEGRAM_CALL_DEDUPE_COOLDOWN_SECONDS: int = 900
+    TELEGRAM_CALLER_MIN_CONFIDENCE: float = 0.65
+
+    # --- Manual Discovery Terminal & User-Authorized Conditional Protection ---
+    MANUAL_ONLY_EXECUTION_AUTHORITY: bool = False
+    PROTECTION_MAX_MARKET_DATA_AGE_SECONDS: float = 30.0
+    PROTECTION_LOW_LIQUIDITY_WARN_USD: float = 5_000.0
+    PROTECTION_PRICE_GAP_WARN_PCT: float = 15.0
+
     # --- Helpers ---
     def enabled_chart_strategies(self) -> set[str]:
         raw = [s.strip().upper() for s in self.CHART_ENABLED_STRATEGIES.split(",") if s.strip()]

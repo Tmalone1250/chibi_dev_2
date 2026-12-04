@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -2313,4 +2314,592 @@ class RepositoriesMixin:
                 }
                 for r in rej_rows
             ],
+        }
+
+    # --- Telegram Caller Lane (telegram_callers & telegram_calls) ---
+    @staticmethod
+    def normalize_chat_identifier(raw: str) -> str:
+        val = str(raw or "").strip()
+        if not val:
+            return ""
+        # Strip t.me/ links if pasted
+        for prefix in ("https://t.me/", "http://t.me/", "t.me/"):
+            if val.lower().startswith(prefix):
+                val = val[len(prefix) :].split("?", 1)[0].strip("/")
+                break
+        if val.lstrip("-").isdigit():
+            return val
+        val = val.lstrip("@").strip().lower()
+        return f"@{val}" if val else ""
+
+    @staticmethod
+    def _ts_to_iso(val: Any) -> Optional[str]:
+        if val is None:
+            return None
+        if isinstance(val, datetime):
+            dt = val if val.tzinfo is not None else val.replace(tzinfo=timezone.utc)
+            return dt.isoformat()
+        return str(val)
+
+    def create_telegram_caller(
+        self,
+        *,
+        chat_identifier: str,
+        display_name: str,
+        notes: Optional[str] = None,
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        norm_chat = self.normalize_chat_identifier(chat_identifier)
+        if not norm_chat:
+            raise ValueError("chat_identifier is required")
+        label = str(display_name or "").strip() or norm_chat
+        now_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        caller_id = str(uuid.uuid4())
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id FROM telegram_callers WHERE LOWER(chat_identifier) = LOWER(?)",
+                [norm_chat],
+            ).fetchone()
+            if existing is not None:
+                raise ValueError(f"Caller with chat_identifier '{norm_chat}' already exists")
+            self._conn.execute(
+                """
+                INSERT INTO telegram_callers (
+                    id, chat_identifier, display_name, mode, notes, created_at_utc, updated_at_utc
+                ) VALUES (?, ?, ?, 'SHADOW', ?, ?, ?)
+                """,
+                [caller_id, norm_chat, label, notes, now_dt, now_dt],
+            )
+        return {
+            "id": caller_id,
+            "chat_identifier": norm_chat,
+            "display_name": label,
+            "mode": "SHADOW",
+            "notes": notes,
+            "created_at_utc": now_dt.isoformat(),
+            "updated_at_utc": now_dt.isoformat(),
+        }
+
+    def get_telegram_caller(self, caller_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT id, chat_identifier, display_name, mode, notes, created_at_utc, updated_at_utc
+                FROM telegram_callers WHERE id = ?
+                """,
+                [caller_id],
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row[0],
+            "chat_identifier": row[1],
+            "display_name": row[2],
+            "mode": row[3],
+            "notes": row[4],
+            "created_at_utc": self._ts_to_iso(row[5]),
+            "updated_at_utc": self._ts_to_iso(row[6]),
+        }
+
+    def list_telegram_callers(self, *, active_or_shadow_only: bool = False) -> list[dict[str, Any]]:
+        sql = """
+            SELECT id, chat_identifier, display_name, mode, notes, created_at_utc, updated_at_utc
+            FROM telegram_callers
+        """
+        if active_or_shadow_only:
+            sql += " WHERE mode IN ('SHADOW', 'ACTIVE')"
+        sql += " ORDER BY created_at_utc DESC"
+        with self._lock:
+            rows = self._conn.execute(sql).fetchall()
+        return [
+            {
+                "id": r[0],
+                "chat_identifier": r[1],
+                "display_name": r[2],
+                "mode": r[3],
+                "notes": r[4],
+                "created_at_utc": self._ts_to_iso(r[5]),
+                "updated_at_utc": self._ts_to_iso(r[6]),
+            }
+            for r in rows
+        ]
+
+    def update_telegram_caller(
+        self,
+        caller_id: str,
+        *,
+        mode: Optional[str] = None,
+        display_name: Optional[str] = None,
+        notes: Any = ...,
+        now: Optional[datetime] = None,
+    ) -> Optional[dict[str, Any]]:
+        now_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        with self._lock:
+            existing = self._conn.execute(
+                """
+                SELECT id, chat_identifier, display_name, mode, notes, created_at_utc
+                FROM telegram_callers WHERE id = ?
+                """,
+                [caller_id],
+            ).fetchone()
+            if existing is None:
+                return None
+            new_mode = existing[3]
+            if mode is not None:
+                m_up = str(mode).strip().upper()
+                if m_up not in ("SHADOW", "ACTIVE", "DISABLED"):
+                    raise ValueError(f"Invalid caller mode: {mode}")
+                new_mode = m_up
+            new_name = str(display_name).strip() if display_name is not None and str(display_name).strip() else existing[2]
+            new_notes = existing[4] if notes is ... else notes
+            self._conn.execute(
+                """
+                UPDATE telegram_callers
+                SET display_name = ?, mode = ?, notes = ?, updated_at_utc = ?
+                WHERE id = ?
+                """,
+                [new_name, new_mode, new_notes, now_dt, caller_id],
+            )
+            return {
+                "id": existing[0],
+                "chat_identifier": existing[1],
+                "display_name": new_name,
+                "mode": new_mode,
+                "notes": new_notes,
+                "created_at_utc": self._ts_to_iso(existing[5]),
+                "updated_at_utc": now_dt.isoformat(),
+            }
+
+    def delete_telegram_caller(
+        self,
+        caller_id: str,
+        *,
+        now: Optional[datetime] = None,
+    ) -> tuple[bool, str]:
+        """Delete a caller if no historical calls exist; otherwise archive (mode=DISABLED)."""
+        now_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id FROM telegram_callers WHERE id = ?",
+                [caller_id],
+            ).fetchone()
+            if existing is None:
+                return False, "not_found"
+            cnt_row = self._conn.execute(
+                "SELECT COUNT(*) FROM telegram_calls WHERE caller_id = ?",
+                [caller_id],
+            ).fetchone()
+            call_count = int(cnt_row[0] or 0) if cnt_row else 0
+            if call_count > 0:
+                self._conn.execute(
+                    "UPDATE telegram_callers SET mode = 'DISABLED', updated_at_utc = ? WHERE id = ?",
+                    [now_dt, caller_id],
+                )
+                return True, "archived"
+            self._conn.execute("DELETE FROM telegram_callers WHERE id = ?", [caller_id])
+            return True, "deleted"
+
+    def has_recent_telegram_call(
+        self,
+        caller_id: str,
+        mint: str,
+        cooldown_seconds: int,
+        *,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        now_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        cutoff = now_dt - timedelta(seconds=max(0, int(cooldown_seconds)))
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT 1 FROM telegram_calls
+                WHERE caller_id = ?
+                  AND mint = ?
+                  AND status NOT IN ('SKIPPED_STALE', 'SKIPPED_DEDUPE')
+                  AND received_at_utc >= ?
+                LIMIT 1
+                """,
+                [caller_id, mint, cutoff],
+            ).fetchone()
+        return row is not None
+
+    def record_telegram_call(
+        self,
+        *,
+        caller_id: str,
+        chat_identifier: str,
+        message_id: int,
+        mint: str,
+        symbol: Optional[str] = None,
+        called_at_utc: datetime,
+        received_at_utc: datetime,
+        call_age_seconds: float,
+        caller_mode_at_call: str,
+        status: str,
+        birdeye_snapshot: Optional[dict[str, Any]] = None,
+        safety_verdict: Optional[dict[str, Any]] = None,
+        decision_verdict: Optional[str] = None,
+        decision_confidence: Optional[float] = None,
+        decision_reason: Optional[str] = None,
+        trade_id: Optional[str] = None,
+        raw_message_snippet: str = "",
+    ) -> dict[str, Any]:
+        call_id = str(uuid.uuid4())
+        called_dt = called_at_utc.astimezone(timezone.utc) if called_at_utc.tzinfo else called_at_utc.replace(tzinfo=timezone.utc)
+        recv_dt = received_at_utc.astimezone(timezone.utc) if received_at_utc.tzinfo else received_at_utc.replace(tzinfo=timezone.utc)
+        snippet = str(raw_message_snippet or "")[:280]
+        be_json = json.dumps(birdeye_snapshot) if birdeye_snapshot is not None else None
+        sf_json = json.dumps(safety_verdict) if safety_verdict is not None else None
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO telegram_calls (
+                    id, caller_id, chat_identifier, message_id, mint, symbol,
+                    called_at_utc, received_at_utc, call_age_seconds, caller_mode_at_call,
+                    status, birdeye_snapshot_json, safety_verdict_json,
+                    decision_verdict, decision_confidence, decision_reason,
+                    trade_id, raw_message_snippet
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    call_id,
+                    caller_id,
+                    chat_identifier,
+                    int(message_id),
+                    mint,
+                    symbol,
+                    called_dt,
+                    recv_dt,
+                    float(call_age_seconds),
+                    caller_mode_at_call,
+                    status,
+                    be_json,
+                    sf_json,
+                    decision_verdict,
+                    float(decision_confidence) if decision_confidence is not None else None,
+                    decision_reason,
+                    str(trade_id) if trade_id is not None else None,
+                    snippet,
+                ],
+            )
+        return {
+            "id": call_id,
+            "caller_id": caller_id,
+            "chat_identifier": chat_identifier,
+            "message_id": int(message_id),
+            "mint": mint,
+            "symbol": symbol,
+            "called_at_utc": called_dt.isoformat(),
+            "received_at_utc": recv_dt.isoformat(),
+            "call_age_seconds": round(float(call_age_seconds), 3),
+            "caller_mode_at_call": caller_mode_at_call,
+            "status": status,
+            "birdeye_snapshot": birdeye_snapshot,
+            "safety_verdict": safety_verdict,
+            "decision_verdict": decision_verdict,
+            "decision_confidence": decision_confidence,
+            "decision_reason": decision_reason,
+            "trade_id": str(trade_id) if trade_id is not None else None,
+            "raw_message_snippet": snippet,
+        }
+
+    def list_telegram_calls(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        caller_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        where_clauses: list[str] = []
+        params: list[Any] = []
+        if caller_id:
+            where_clauses.append("tc.caller_id = ?")
+            params.append(caller_id)
+        if status:
+            where_clauses.append("tc.status = ?")
+            params.append(status)
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        with self._lock:
+            total_row = self._conn.execute(
+                f"SELECT COUNT(*) FROM telegram_calls tc {where_sql}",
+                params,
+            ).fetchone()
+            total = int(total_row[0] or 0) if total_row else 0
+            rows = self._conn.execute(
+                f"""
+                SELECT tc.id, tc.caller_id, c.display_name, tc.chat_identifier, tc.message_id,
+                       tc.mint, tc.symbol, tc.called_at_utc, tc.received_at_utc, tc.call_age_seconds,
+                       tc.caller_mode_at_call, tc.status, tc.birdeye_snapshot_json, tc.safety_verdict_json,
+                       tc.decision_verdict, tc.decision_confidence, tc.decision_reason, tc.trade_id,
+                       tc.raw_message_snippet
+                FROM telegram_calls tc
+                LEFT JOIN telegram_callers c ON c.id = tc.caller_id
+                {where_sql}
+                ORDER BY tc.received_at_utc DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, max(1, min(200, int(limit))), max(0, int(offset))],
+            ).fetchall()
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            be_obj = None
+            sf_obj = None
+            try:
+                if r[12]:
+                    be_obj = json.loads(r[12])
+            except Exception:
+                be_obj = None
+            try:
+                if r[13]:
+                    sf_obj = json.loads(r[13])
+            except Exception:
+                sf_obj = None
+            items.append(
+                {
+                    "id": r[0],
+                    "caller_id": r[1],
+                    "caller_name": r[2] or r[3],
+                    "chat_identifier": r[3],
+                    "message_id": int(r[4]),
+                    "mint": r[5],
+                    "symbol": r[6],
+                    "called_at_utc": self._ts_to_iso(r[7]),
+                    "received_at_utc": self._ts_to_iso(r[8]),
+                    "call_age_seconds": round(float(r[9]), 2) if r[9] is not None else None,
+                    "caller_mode_at_call": r[10],
+                    "status": r[11],
+                    "birdeye_snapshot": be_obj,
+                    "safety_verdict": sf_obj,
+                    "decision_verdict": r[14],
+                    "decision_confidence": round(float(r[15]), 4) if r[15] is not None else None,
+                    "decision_reason": r[16],
+                    "trade_id": r[17],
+                    "raw_message_snippet": r[18],
+                }
+            )
+        return items, total
+
+    def list_telegram_callers_with_stats(self) -> list[dict[str, Any]]:
+        callers = self.list_telegram_callers()
+        if not callers:
+            return []
+        with self._lock:
+            call_rows = self._conn.execute(
+                """
+                SELECT caller_id,
+                       COUNT(*) AS total_calls,
+                       SUM(CASE WHEN status IN ('EXECUTED', 'SHADOW_ENTER') THEN 1 ELSE 0 END) AS entered_calls,
+                       SUM(CASE WHEN status = 'EXECUTED' THEN 1 ELSE 0 END) AS executed_calls,
+                       SUM(CASE WHEN status = 'SHADOW_ENTER' THEN 1 ELSE 0 END) AS shadow_enter_calls
+                FROM telegram_calls
+                GROUP BY caller_id
+                """
+            ).fetchall()
+            # Map buy trade_id -> caller_id from telegram_calls
+            exec_links = self._conn.execute(
+                """
+                SELECT tc.caller_id, tc.mint, tc.trade_id
+                FROM telegram_calls tc
+                WHERE tc.trade_id IS NOT NULL
+                """
+            ).fetchall()
+            sell_rows = self._conn.execute(
+                """
+                SELECT t.mint, t.opened_at, t.pnl_sol, t.pnl_pct,
+                       al.position_mfe_pct, al.position_mae_pct
+                FROM trades t
+                LEFT JOIN action_log al
+                  ON al.asset_id = t.mint
+                 AND al.strategy = 'TELEGRAM_CALLER'
+                 AND al.action IN ('SELL', 'PARTIAL_SELL')
+                 AND al.timestamp_utc = t.timestamp
+                WHERE t.strategy = 'TELEGRAM_CALLER'
+                  AND t.side = 'SELL'
+                """
+            ).fetchall()
+            buy_rows = self._conn.execute(
+                """
+                SELECT CAST(id AS VARCHAR), mint, opened_at
+                FROM trades
+                WHERE strategy = 'TELEGRAM_CALLER' AND side = 'BUY'
+                """
+            ).fetchall()
+
+        call_stats = {
+            r[0]: {
+                "calls": int(r[1] or 0),
+                "entered": int(r[2] or 0),
+                "executed": int(r[3] or 0),
+                "shadow_entered": int(r[4] or 0),
+            }
+            for r in call_rows
+        }
+        trade_id_to_caller = {str(r[2]): r[0] for r in exec_links if r[2]}
+        mint_opened_to_caller: dict[tuple[str, str], str] = {}
+        for tid, mint, opened_at in buy_rows:
+            cid = trade_id_to_caller.get(str(tid))
+            if cid and opened_at:
+                mint_opened_to_caller[(str(mint), str(opened_at))] = cid
+
+        perf_by_caller: dict[str, dict[str, Any]] = {}
+        for mint, opened_at, pnl_sol, pnl_pct, mfe_pct, mae_pct in sell_rows:
+            cid = mint_opened_to_caller.get((str(mint), str(opened_at or "")))
+            if not cid:
+                continue
+            bucket = perf_by_caller.setdefault(
+                cid,
+                {"closed": 0, "wins": 0, "net_sol": 0.0, "mfes": [], "maes": []},
+            )
+            bucket["closed"] += 1
+            sol_v = float(pnl_sol or 0.0)
+            bucket["net_sol"] += sol_v
+            if sol_v > 0:
+                bucket["wins"] += 1
+            if mfe_pct is not None:
+                bucket["mfes"].append(float(mfe_pct))
+            if mae_pct is not None:
+                bucket["maes"].append(float(mae_pct))
+
+        out: list[dict[str, Any]] = []
+        for c in callers:
+            cid = c["id"]
+            cs = call_stats.get(cid, {"calls": 0, "entered": 0, "executed": 0, "shadow_entered": 0})
+            ps = perf_by_caller.get(cid, {"closed": 0, "wins": 0, "net_sol": 0.0, "mfes": [], "maes": []})
+            closed = ps["closed"]
+            win_rate = round((ps["wins"] / closed) * 100.0, 1) if closed > 0 else None
+            avg_mfe = round(sum(ps["mfes"]) / len(ps["mfes"]), 2) if ps["mfes"] else None
+            avg_mae = round(sum(ps["maes"]) / len(ps["maes"]), 2) if ps["maes"] else None
+            out.append(
+                {
+                    **c,
+                    "stats": {
+                        "calls": cs["calls"],
+                        "entered": cs["entered"],
+                        "executed": cs["executed"],
+                        "shadow_entered": cs["shadow_entered"],
+                        "closed_trades": closed,
+                        "wins": ps["wins"],
+                        "win_rate_pct": win_rate,
+                        "net_pnl_sol": round(ps["net_sol"], 6),
+                        "avg_mfe_pct": avg_mfe,
+                        "avg_mae_pct": avg_mae,
+                    },
+                }
+            )
+        return out
+
+    def get_telegram_caller_lane_trades(self, *, limit: int = 100) -> dict[str, Any]:
+        """Return open positions and closed/recent trades strictly scoped to strategy='TELEGRAM_CALLER'."""
+        state = self.get_state()
+        callers = {c["id"]: c for c in self.list_telegram_callers()}
+        open_positions = [
+            {
+                **p,
+                "caller_name": p.get("caller_name")
+                or (callers.get(str(p.get("caller_id") or ""), {}).get("display_name")),
+            }
+            for p in list(state.get("chart_positions") or []) + list(state.get("whale_positions") or [])
+            if isinstance(p, dict) and str(p.get("strategy") or "").upper() == "TELEGRAM_CALLER"
+        ]
+        with self._lock:
+            exec_links = self._conn.execute(
+                """
+                SELECT tc.trade_id, tc.caller_id, c.display_name
+                FROM telegram_calls tc
+                LEFT JOIN telegram_callers c ON c.id = tc.caller_id
+                WHERE tc.trade_id IS NOT NULL
+                """
+            ).fetchall()
+            rows = self._conn.execute(
+                """
+                SELECT id, timestamp, mode, side, mint, symbol, sol_value,
+                       pnl_sol, pnl_pct, reason, rationale, strategy, opened_at,
+                       tx_fee_sol, entry_confidence
+                FROM trades
+                WHERE strategy = 'TELEGRAM_CALLER'
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                [max(1, min(500, int(limit)))],
+            ).fetchall()
+        tid_map = {str(r[0]): (r[1], r[2]) for r in exec_links if r[0]}
+        opened_map: dict[tuple[str, str], tuple[Optional[str], Optional[str]]] = {}
+        for r in rows:
+            if r[3] == "BUY" and str(r[0]) in tid_map:
+                opened_map[(str(r[4]), str(r[12] or ""))] = tid_map[str(r[0])]
+
+        trades_out: list[dict[str, Any]] = []
+        closed_trades: list[dict[str, Any]] = []
+        for r in rows:
+            cid, cname = tid_map.get(str(r[0]), (None, None))
+            if cid is None:
+                cid, cname = opened_map.get((str(r[4]), str(r[12] or "")), (None, None))
+            item = {
+                "id": int(r[0]),
+                "timestamp": r[1],
+                "mode": r[2],
+                "side": r[3],
+                "mint": r[4],
+                "symbol": r[5],
+                "sol_value": float(r[6] or 0.0),
+                "pnl_sol": float(r[7]) if r[7] is not None else None,
+                "pnl_pct": float(r[8]) if r[8] is not None else None,
+                "reason": r[9],
+                "rationale": r[10],
+                "strategy": r[11],
+                "opened_at": r[12],
+                "tx_fee_sol": float(r[13]) if r[13] is not None else None,
+                "entry_confidence": float(r[14]) if r[14] is not None else None,
+                "caller_id": cid,
+                "caller_name": cname,
+            }
+            trades_out.append(item)
+            if r[3] == "SELL":
+                closed_trades.append(item)
+
+        return {
+            "open_positions": open_positions,
+            "closed_trades": closed_trades,
+            "recent_trades": trades_out,
+        }
+
+    def get_telegram_caller_lane_summary(self) -> dict[str, Any]:
+        callers = self.list_telegram_callers()
+        active_count = sum(1 for c in callers if c["mode"] == "ACTIVE")
+        shadow_count = sum(1 for c in callers if c["mode"] == "SHADOW")
+        disabled_count = sum(1 for c in callers if c["mode"] == "DISABLED")
+        with self._lock:
+            call_tot = self._conn.execute(
+                """
+                SELECT COUNT(*),
+                       SUM(CASE WHEN status = 'SHADOW_ENTER' THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN status = 'EXECUTED' THEN 1 ELSE 0 END)
+                FROM telegram_calls
+                """
+            ).fetchone()
+            sell_agg = self._conn.execute(
+                """
+                SELECT COUNT(*),
+                       SUM(CASE WHEN COALESCE(pnl_sol, 0.0) > 0 THEN 1 ELSE 0 END),
+                       COALESCE(SUM(pnl_sol), 0.0)
+                FROM trades
+                WHERE strategy = 'TELEGRAM_CALLER' AND side = 'SELL'
+                """
+            ).fetchone()
+        closed_n = int(sell_agg[0] or 0) if sell_agg else 0
+        wins_n = int(sell_agg[1] or 0) if sell_agg else 0
+        net_sol = float(sell_agg[2] or 0.0) if sell_agg else 0.0
+        return {
+            "callers_total": len(callers),
+            "callers_active": active_count,
+            "callers_shadow": shadow_count,
+            "callers_disabled": disabled_count,
+            "calls_total": int(call_tot[0] or 0) if call_tot else 0,
+            "shadow_enters": int(call_tot[1] or 0) if call_tot else 0,
+            "executed_calls": int(call_tot[2] or 0) if call_tot else 0,
+            "closed_trades": closed_n,
+            "wins": wins_n,
+            "win_rate_pct": round((wins_n / closed_n) * 100.0, 1) if closed_n > 0 else None,
+            "net_pnl_sol": round(net_sol, 6),
         }

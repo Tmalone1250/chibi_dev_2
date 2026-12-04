@@ -20,6 +20,18 @@ from chibi.domain.pool_identity import WSOL_MINT
 from chibi.engine.executor import execute_pending_order
 from chibi.storage.database import AgentDatabase, utc_now
 from chibi.storage.ledger import StateLedger
+from chibi.storage.protection_repo import (
+    create_price_alert,
+    create_protection_preset,
+    delete_protection_preset,
+    disable_or_cancel_protection,
+    list_position_protections,
+    list_price_alerts,
+    list_protection_presets,
+    reconcile_protections_after_manual_sell,
+    update_price_alert_status,
+    upsert_position_protection,
+)
 from chibi.strategies.safety_gate import SafetyGate
 
 
@@ -45,6 +57,65 @@ class OrderProtectionConfig(BaseModel):
     management_ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"] = "OPERATOR_MANAGED"
 
 
+class StopLossRuleConfig(BaseModel):
+    enabled: bool = False
+    pnl_pct: Optional[float] = Field(default=None, gt=0.0, lt=100.0)
+    price_usd: Optional[float] = Field(default=None, gt=0.0)
+
+
+class BreakevenRuleConfig(BaseModel):
+    enabled: bool = False
+    activation_pnl_pct: float = Field(default=8.0, gt=0.0)
+    protected_net_return_pct: float = Field(default=1.0, ge=0.0)
+
+
+class TrailingTakeProfitRuleConfig(BaseModel):
+    enabled: bool = False
+    activation_pnl_pct: float = Field(default=15.0, gt=0.0)
+    pullback_from_peak_price_pct: float = Field(default=10.0, gt=0.0, lt=100.0)
+
+
+class TrailingStopLossRuleConfig(BaseModel):
+    enabled: bool = False
+    pullback_from_peak_price_pct: float = Field(default=12.0, gt=0.0, lt=100.0)
+
+
+class TakeProfitTargetConfig(BaseModel):
+    target_id: str = Field(default_factory=lambda: f"tp-{uuid.uuid4().hex[:6]}")
+    trigger_mode: Literal["PNL_PCT", "PRICE_USD"] = "PNL_PCT"
+    trigger_value: float = Field(gt=0.0)
+    sell_pct_of_remaining: float = Field(gt=0.0, le=100.0)
+    enabled: bool = True
+
+
+class ProtectionPlanPayload(BaseModel):
+    opened_at: Optional[str] = None
+    stop_loss: StopLossRuleConfig = Field(default_factory=StopLossRuleConfig)
+    breakeven: BreakevenRuleConfig = Field(default_factory=BreakevenRuleConfig)
+    trailing_take_profit: TrailingTakeProfitRuleConfig = Field(default_factory=TrailingTakeProfitRuleConfig)
+    trailing_stop_loss: TrailingStopLossRuleConfig = Field(default_factory=TrailingStopLossRuleConfig)
+    take_profit_targets: list[TakeProfitTargetConfig] = Field(default_factory=list)
+
+
+class PresetCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    description: Optional[str] = Field(default=None, max_length=300)
+    config: ProtectionPlanPayload
+
+
+class PriceAlertCreateRequest(BaseModel):
+    mint: str = Field(..., min_length=1)
+    symbol: Optional[str] = None
+    position_opened_at: Optional[str] = None
+    condition_type: Literal["PRICE_ABOVE", "PRICE_BELOW", "PNL_ABOVE", "PNL_BELOW"]
+    threshold_value: float
+    note: Optional[str] = Field(default=None, max_length=240)
+
+
+class PriceAlertPatchRequest(BaseModel):
+    status: Literal["ACTIVE", "DISABLED", "CANCELED"]
+
+
 class TerminalOrderRequest(BaseModel):
     side: Literal["BUY", "SELL"]
     order_type: Literal["MARKET", "LIMIT_BUY", "LIMIT_SELL", "STOP_LOSS", "TAKE_PROFIT", "TRAILING_STOP"] = "MARKET"
@@ -61,6 +132,7 @@ class TerminalOrderRequest(BaseModel):
     management_ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"] = "OPERATOR_MANAGED"
     override_strategy_cooldown: bool = False
     protection: Optional[OrderProtectionConfig] = None
+    protection_plan: Optional[ProtectionPlanPayload] = None
     idempotency_key: Optional[str] = None
 
 
@@ -172,6 +244,9 @@ def build_terminal_router(
             "execution_mode": cfg.EXECUTION_MODE,
             "capital": capital,
             "pending_orders": db.list_conditional_orders(active_only=False, limit=100),
+            "position_protections": list_position_protections(db),
+            "protection_presets": list_protection_presets(db),
+            "price_alerts": list_price_alerts(db),
             "assisted_proposals": db.list_assisted_proposals(status="PENDING", limit=25),
             "active_cooldowns": db.get_active_cooldowns(vampire_mode=cfg.vampire_mode()),
             "vampire_assessment_mode": cfg.vampire_mode(),
@@ -390,6 +465,7 @@ def build_terminal_router(
                         else "Operator manual market BUY via CHIBI Trading Terminal"
                     ),
                     entry_origin="MANUAL",
+                    authorization_origin="MANUAL_USER",
                     management_ownership=req.management_ownership,
                     entry_price_usd=price_usd if price_usd > 0 else None,
                     stop_loss_pct=prot.stop_loss_pct if prot else None,
@@ -413,6 +489,30 @@ def build_terminal_router(
                 )
                 if not res.get("executed"):
                     raise HTTPException(status_code=400, detail=str(res.get("reason") or "BUY_EXECUTION_FAILED"))
+                created_plan = None
+                if req.protection_plan is not None:
+                    st_after_buy = db.get_state(now=now_dt)
+                    opened_pos = next(
+                        (
+                            p
+                            for p in reversed(st_after_buy.get("chart_positions") or [])
+                            if p.get("mint") == mint and int(p.get("token_amount") or 0) > 0
+                        ),
+                        None,
+                    )
+                    if opened_pos is not None:
+                        created_plan = upsert_position_protection(
+                            db,
+                            mint=mint,
+                            position_opened_at=str(opened_pos["opened_at"]),
+                            symbol=str(opened_pos.get("symbol") or symbol),
+                            remaining_quantity_atomic=int(opened_pos["token_amount"]),
+                            config=req.protection_plan.model_dump(exclude={"opened_at"}),
+                            authorized_by="USER",
+                            initial_price_usd=price_usd if price_usd > 0 else None,
+                            initial_sol_value=sol_amt,
+                            now=now_dt,
+                        )
                 db.log_operator_action(
                     "MANUAL_BUY_COOLDOWN_OVERRIDE" if used_cooldown_override else "MANUAL_MARKET_BUY",
                     mint=mint,
@@ -431,6 +531,7 @@ def build_terminal_router(
                     "side": "BUY",
                     "cooldown_overridden": used_cooldown_override,
                     "cooldown_override_reason": overridden_reason,
+                    "protection_plan": created_plan,
                 }
             else:
                 st = db.get_state(now=now_dt)
@@ -459,6 +560,7 @@ def build_terminal_router(
                     rationale="Operator manual market SELL via CHIBI Trading Terminal",
                     entry_origin=str(pos.get("entry_origin") or "AI").upper(),  # type: ignore[arg-type]
                     exit_origin="MANUAL",
+                    authorization_origin="MANUAL_USER",
                     target_state=FocusState.SCANNING.value if is_full else FocusState.IN_POSITION.value,
                     apply_cooldown=False,
                     opened_at=pos.get("opened_at"),
@@ -475,6 +577,15 @@ def build_terminal_router(
                 )
                 if not res.get("executed"):
                     raise HTTPException(status_code=400, detail=str(res.get("reason") or "SELL_EXECUTION_FAILED"))
+                rem_after_sell = max(0, rem_tokens - sell_atomic)
+                reconcile_protections_after_manual_sell(
+                    db,
+                    mint=mint,
+                    position_opened_at=pos.get("opened_at"),
+                    remaining_tokens=rem_after_sell,
+                    is_full_sell=is_full,
+                    now=now_dt,
+                )
                 db.log_operator_action(
                     "MANUAL_MARKET_SELL",
                     mint=mint,
@@ -755,6 +866,7 @@ def build_terminal_router(
             rationale=f"Operator quick sell {req.sell_pct:.0f}% via CHIBI Trading Terminal",
             entry_origin=str(pos.get("entry_origin") or "AI").upper(),  # type: ignore[arg-type]
             exit_origin="MANUAL",
+            authorization_origin="MANUAL_USER",
             target_state=FocusState.SCANNING.value if is_full else FocusState.IN_POSITION.value,
             apply_cooldown=False,
             opened_at=pos.get("opened_at"),
@@ -771,6 +883,13 @@ def build_terminal_router(
         )
         if not res.get("executed"):
             raise HTTPException(status_code=400, detail=str(res.get("reason") or "QUICK_SELL_FAILED"))
+        reconcile_protections_after_manual_sell(
+            db,
+            mint=mint,
+            position_opened_at=pos.get("opened_at"),
+            remaining_tokens=max(0, rem_tokens - sell_atomic),
+            is_full_sell=is_full,
+        )
         db.log_operator_action(
             "QUICK_SELL",
             mint=mint,
@@ -822,5 +941,130 @@ def build_terminal_router(
             "candles": candles_payload,
             "trade_markers": markers,
         }
+
+    # --- User-Authorized Position Protection Plans, Presets & Non-Executing Alerts ---
+    @router.get("/protections", dependencies=dep)
+    def get_all_protections(
+        mint: Optional[str] = Query(default=None),
+        active_only: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return {"protections": list_position_protections(db, active_only=active_only, mint=mint)}
+
+    @router.put("/positions/{mint}/protection-plan", dependencies=dep)
+    def put_position_protection_plan(mint: str, req: ProtectionPlanPayload) -> dict[str, Any]:
+        st = db.get_state()
+        pos, _ = _find_open_position(st, mint=mint, opened_at=req.opened_at)
+        if pos is None:
+            raise HTTPException(status_code=404, detail="Open position not found")
+        plan = upsert_position_protection(
+            db,
+            mint=mint,
+            position_opened_at=str(pos["opened_at"]),
+            symbol=str(pos.get("symbol") or mint[:6]),
+            remaining_quantity_atomic=int(pos["token_amount"]),
+            config=req.model_dump(exclude={"opened_at"}),
+            authorized_by="USER",
+            initial_price_usd=pos.get("current_price_usd") or pos.get("entry_price_usd"),
+            initial_sol_value=pos.get("current_sol_value") or pos.get("entry_sol"),
+        )
+        db.log_operator_action(
+            "UPSERT_PROTECTION_PLAN",
+            mint=mint,
+            order_id=plan["protection_id"],
+            detail=f"Updated user protection plan v{plan['config_version']} ({plan['status']})",
+        )
+        return {"ok": True, "protection_plan": plan}
+
+    @router.post("/positions/{mint}/protection-plan/disable", dependencies=dep)
+    def disable_position_protection_plan(
+        mint: str,
+        opened_at: Optional[str] = Query(default=None),
+    ) -> dict[str, Any]:
+        plan = disable_or_cancel_protection(
+            db,
+            mint=mint,
+            position_opened_at=opened_at,
+            new_status="DISABLED",
+            reason="DISABLED_BY_USER",
+        )
+        if plan is None:
+            raise HTTPException(status_code=404, detail="Protection plan not found")
+        db.log_operator_action("DISABLE_PROTECTION_PLAN", mint=mint, order_id=plan["protection_id"], detail="Disabled by user")
+        return {"ok": True, "protection_plan": plan}
+
+    @router.delete("/positions/{mint}/protection-plan", dependencies=dep)
+    def cancel_position_protection_plan(
+        mint: str,
+        opened_at: Optional[str] = Query(default=None),
+    ) -> dict[str, Any]:
+        plan = disable_or_cancel_protection(
+            db,
+            mint=mint,
+            position_opened_at=opened_at,
+            new_status="CANCELED",
+            reason="CANCELED_BY_USER",
+        )
+        if plan is None:
+            raise HTTPException(status_code=404, detail="Protection plan not found")
+        db.log_operator_action("CANCEL_PROTECTION_PLAN", mint=mint, order_id=plan["protection_id"], detail="Canceled by user")
+        return {"ok": True, "protection_plan": plan}
+
+    @router.get("/protection-presets", dependencies=dep)
+    def get_protection_presets() -> dict[str, Any]:
+        return {"presets": list_protection_presets(db)}
+
+    @router.post("/protection-presets", dependencies=dep, status_code=201)
+    def post_protection_preset(req: PresetCreateRequest) -> dict[str, Any]:
+        try:
+            preset = create_protection_preset(
+                db,
+                name=req.name,
+                description=req.description,
+                config=req.config.model_dump(exclude={"opened_at"}),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409 if "exists" in str(exc).lower() else 400, detail=str(exc))
+        db.log_operator_action("CREATE_PROTECTION_PRESET", order_id=preset["preset_id"], detail=f"Saved preset '{preset['name']}'")
+        return {"ok": True, "preset": preset}
+
+    @router.delete("/protection-presets/{preset_id}", dependencies=dep)
+    def remove_protection_preset(preset_id: str) -> dict[str, Any]:
+        ok = delete_protection_preset(db, preset_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="User preset not found or is a system template")
+        return {"ok": True, "preset_id": preset_id}
+
+    @router.get("/alerts", dependencies=dep)
+    def get_alerts(
+        mint: Optional[str] = Query(default=None),
+        active_only: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return {"alerts": list_price_alerts(db, active_only=active_only, mint=mint)}
+
+    @router.post("/alerts", dependencies=dep, status_code=201)
+    def post_alert(req: PriceAlertCreateRequest) -> dict[str, Any]:
+        alert = create_price_alert(
+            db,
+            mint=req.mint.strip(),
+            symbol=(req.symbol or req.mint[:6]).strip(),
+            position_opened_at=req.position_opened_at,
+            condition_type=req.condition_type,
+            threshold_value=req.threshold_value,
+            note=req.note,
+        )
+        db.log_operator_action(
+            "CREATE_PRICE_ALERT",
+            mint=alert["mint"],
+            order_id=alert["alert_id"],
+            detail=f"Non-executing alert {alert['condition_type']} @ {alert['threshold_value']}",
+        )
+        return {"ok": True, "alert": alert}
+
+    @router.patch("/alerts/{alert_id}", dependencies=dep)
+    def patch_alert(alert_id: str, req: PriceAlertPatchRequest) -> dict[str, Any]:
+        updated = update_price_alert_status(db, alert_id=alert_id, status=req.status)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Price alert not found")
+        return {"ok": True, "alert": updated}
 
     return router

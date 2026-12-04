@@ -171,6 +171,8 @@ class PendingOrder(BaseModel):
     amount_atomic: int
     token_decimals: Optional[int] = None
     strategy: str = "SCALPER"
+    caller_id: Optional[str] = None
+    caller_name: Optional[str] = None
     reason: str = ""
     rationale: str = ""
     entry_confidence: Optional[float] = None
@@ -179,6 +181,11 @@ class PendingOrder(BaseModel):
     assessment_id: Optional[str] = None
     entry_origin: Literal["AI", "MANUAL"] = "AI"
     exit_origin: Literal["AI", "MANUAL", "PROTECTIVE"] = "AI"
+    authorization_origin: Literal[
+        "MANUAL_USER", "USER_CONDITIONAL_PROTECTION", "AUTONOMOUS"
+    ] = "AUTONOMOUS"
+    authorized_protection_id: Optional[str] = None
+    authorized_config_version: Optional[int] = None
     management_ownership: Literal["AI_MANAGED", "OPERATOR_MANAGED"] = "AI_MANAGED"
     entry_price_usd: Optional[float] = None
     stop_loss_pct: Optional[float] = None
@@ -219,6 +226,8 @@ class ActivePosition(BaseModel):
     dex_id: Optional[str] = None
     pool_identity_status: Literal["PINNED", "UNKNOWN"] = "UNKNOWN"
     strategy: str = "SCALPER"
+    caller_id: Optional[str] = None
+    caller_name: Optional[str] = None
     triggering_wallets: list[str] = Field(default_factory=list)
     opened_at: str
     token_amount: int = 0

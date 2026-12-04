@@ -1279,3 +1279,174 @@ class GeminiDecisionClient:
                 )
 
         return results
+
+    async def evaluate_telegram_call(
+        self,
+        *,
+        caller_name: str,
+        mint: str,
+        symbol: str,
+        call_age_seconds: float,
+        birdeye_snapshot: dict[str, Any],
+        safety_summary: dict[str, Any],
+        raw_message_snippet: str = "",
+        timeout_seconds: float = 15.0,
+    ) -> dict[str, Any]:
+        """Evaluate an incoming Telegram memecoin call via gemini-decision-1.
+
+        Screens specifically for post-call vertical spike exhaustion / exit-liquidity risk
+        and returns a closed-set verdict: ENTER | PASS | INSUFFICIENT_EVIDENCE.
+        """
+        price_usd = birdeye_snapshot.get("price_usd")
+        liq_usd = float(birdeye_snapshot.get("liquidity_usd") or 0.0)
+        mc_usd = float(birdeye_snapshot.get("market_cap_usd") or 0.0)
+        chg_since_call = birdeye_snapshot.get("price_change_since_call_pct")
+        chg_5m = birdeye_snapshot.get("price_change_5m_pct")
+        buys_5m = int(birdeye_snapshot.get("buys_5m") or 0)
+        sells_5m = int(birdeye_snapshot.get("sells_5m") or 0)
+        buy_vol_5m = float(birdeye_snapshot.get("buy_vol_5m_usd") or 0.0)
+        sell_vol_5m = float(birdeye_snapshot.get("sell_vol_5m_usd") or 0.0)
+        distinct_buyers = int(birdeye_snapshot.get("distinct_buyers") or 0)
+        distinct_sellers = int(birdeye_snapshot.get("distinct_sellers") or 0)
+        buy_ratio = buys_5m / max(1, buys_5m + sells_5m) if (buys_5m + sells_5m) > 0 else None
+
+        if not self.api_key or self.api_key == "your_gemini_api_key_here":
+            if price_usd is None or liq_usd <= 0.0:
+                return {
+                    "verdict": "INSUFFICIENT_EVIDENCE",
+                    "confidence": 0.0,
+                    "reason": "INCOMPLETE_DATA: Missing Birdeye price or liquidity snapshot",
+                    "reason_code": "INCOMPLETE_DATA",
+                    "source": "deterministic_fallback",
+                    "probabilities": {},
+                }
+            if chg_since_call is not None and float(chg_since_call) >= 35.0:
+                return {
+                    "verdict": "PASS",
+                    "confidence": 0.78,
+                    "reason": f"POST_CALL_SPIKE_EXHAUSTION: +{float(chg_since_call):.1f}% since call",
+                    "reason_code": "POST_CALL_SPIKE_EXHAUSTION",
+                    "source": "deterministic_fallback",
+                    "probabilities": {},
+                }
+            if buy_ratio is not None and buy_ratio < 0.50:
+                return {
+                    "verdict": "PASS",
+                    "confidence": 0.74,
+                    "reason": f"SELL_PRESSURE_DOMINANCE: 5m buy_ratio={buy_ratio:.0%}",
+                    "reason_code": "SELL_PRESSURE_DOMINANCE",
+                    "source": "deterministic_fallback",
+                    "probabilities": {},
+                }
+            return {
+                "verdict": "ENTER",
+                "confidence": 0.70,
+                "reason": "HEALTHY_EARLY_ENTRY: Deterministic fallback (GEMINI_API_KEY unset)",
+                "reason_code": "HEALTHY_EARLY_ENTRY",
+                "source": "deterministic_fallback",
+                "probabilities": {},
+            }
+
+        chg_call_str = f"{float(chg_since_call):+.1f}%" if chg_since_call is not None else "unknown"
+        chg_5m_str = f"{float(chg_5m):+.1f}%" if chg_5m is not None else "unknown"
+        br_str = f"{buy_ratio:.0%}" if buy_ratio is not None else "unknown"
+        top10_str = (
+            f"{float(safety_summary['top10_holders_pct']):.1f}%"
+            if safety_summary.get("top10_holders_pct") is not None
+            else "unknown"
+        )
+        lp_str = (
+            f"{float(safety_summary['lp_locked_pct']):.1f}%"
+            if safety_summary.get("lp_locked_pct") is not None
+            else "unknown"
+        )
+
+        prompt_text = (
+            "Evaluate this real-time Solana memecoin Telegram call for immediate paper entry. "
+            "Screen strictly for post-call vertical spike exhaustion, exit-liquidity dumping, "
+            "thin liquidity, or concentrated holder risk.\n"
+            f"Caller: {caller_name} | Call Age: {call_age_seconds:.1f}s\n"
+            f"Token: ${symbol} ({mint})\n"
+            f"Birdeye Market: price=${price_usd or 0:.8g} | MC=${mc_usd:,.0f} | Liq=${liq_usd:,.0f} | "
+            f"chg_since_call={chg_call_str} | chg_5m={chg_5m_str}\n"
+            f"5m Swap Flow: {buys_5m}B/{sells_5m}S (buy_ratio={br_str}) | "
+            f"buy_vol=${buy_vol_5m:,.0f} vs sell_vol=${sell_vol_5m:,.0f} | "
+            f"distinct_wallets={distinct_buyers}B/{distinct_sellers}S\n"
+            f"Security & Holders: safety_passed={safety_summary.get('passed')} | "
+            f"top10_holders={top10_str} | lp_locked={lp_str} | "
+            f"rugcheck_score={safety_summary.get('rugcheck_score')}\n"
+            f"Message Snippet: {raw_message_snippet[:240]}"
+        )
+
+        questions: dict[str, dict[str, Any]] = {
+            "telegram_call_verdict": {
+                "type": "choice",
+                "instructions": (
+                    "Classify whether CHIBI should ENTER this Telegram call now, PASS due to "
+                    "post-call spike exhaustion / exit-liquidity risk, or mark INSUFFICIENT_EVIDENCE."
+                ),
+                "criteria": {
+                    "ENTER": "Fresh, constructive entry with adequate liquidity, organic net-buy swap flow, and no vertical spike exhaustion or exit-liquidity dumping.",
+                    "PASS": "Post-call vertical spike exhaustion, exit-liquidity dump risk, heavy sell dominance, thin liquidity, or poor risk/reward.",
+                    "INSUFFICIENT_EVIDENCE": "Market, swap flow, or security telemetry is missing or too ambiguous to justify entry.",
+                },
+            },
+            "telegram_call_reason": {
+                "type": "choice",
+                "instructions": "Select the single primary reason code for the verdict.",
+                "criteria": {
+                    "HEALTHY_EARLY_ENTRY": "Early post-call flow is constructive with balanced buyers and manageable extension.",
+                    "POST_CALL_SPIKE_EXHAUSTION": "Price already spiked vertically after the call; chasing risks buying the top.",
+                    "EXIT_LIQUIDITY_RISK": "Flow shows distribution or large sells into retail call volume.",
+                    "THIN_LIQUIDITY": "Liquidity is too shallow for safe entry/exit slippage.",
+                    "SELL_PRESSURE_DOMINANCE": "5m swap flow is dominated by sellers or weak buy participation.",
+                    "CONCENTRATED_HOLDERS": "Holder distribution or security metrics indicate elevated dump risk.",
+                    "INCOMPLETE_DATA": "Required Birdeye or security fields are missing or stale.",
+                },
+            },
+        }
+
+        try:
+            logger.info(
+                "[Gemini] Calling %s for Telegram call %s ($%s, age=%.1fs)",
+                self.model,
+                caller_name,
+                symbol,
+                call_age_seconds,
+            )
+            resp = await asyncio.wait_for(
+                self._get_client().aio.decisions.create(
+                    model=self.model,
+                    input=prompt_text,
+                    questions=questions,
+                ),
+                timeout=timeout_seconds,
+            )
+            answers = normalize_decision_answers(resp)
+            v_ans = answers.get("telegram_call_verdict") or {}
+            r_ans = answers.get("telegram_call_reason") or {}
+            raw_v = str(v_ans.get("choice") or "INSUFFICIENT_EVIDENCE").upper()
+            verdict = raw_v if raw_v in ("ENTER", "PASS", "INSUFFICIENT_EVIDENCE") else "INSUFFICIENT_EVIDENCE"
+            conf = float(v_ans.get("confidence") or 0.0)
+            probs = v_ans.get("probabilities") if isinstance(v_ans.get("probabilities"), dict) else {}
+            if conf <= 0.0 and probs:
+                conf = float(probs.get(verdict, 0.0))
+            reason_code = str(r_ans.get("choice") or "INCOMPLETE_DATA").upper()
+            return {
+                "verdict": verdict,
+                "confidence": round(conf, 4),
+                "reason": f"{reason_code}: Decision-1 {verdict} ({conf:.0%})",
+                "reason_code": reason_code,
+                "source": "gemini_live",
+                "probabilities": probs,
+            }
+        except Exception as exc:
+            logger.warning("[Gemini] evaluate_telegram_call failed: %s", exc)
+            return {
+                "verdict": "INSUFFICIENT_EVIDENCE",
+                "confidence": 0.0,
+                "reason": f"DECISION_API_ERROR: {exc}",
+                "reason_code": "DECISION_API_ERROR",
+                "source": "error",
+                "probabilities": {},
+            }
